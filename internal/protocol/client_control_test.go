@@ -274,6 +274,92 @@ func TestDispatchCommand_LongIDRejected(t *testing.T) {
 	}
 }
 
+// TestDispatchCommand_StaleIssuedAtRejected 验证 issued_at 时效校验（P1-5 降级
+// 防线）：签发时间超出容忍窗（过去 10min / 未来 2min）的 COMMAND 回
+// COMMAND_ACK(rejected, "command expired")，handler 不执行、幂等窗口不登记
+// （窗口只该记「真正到过 handler 的命令」）。
+func TestDispatchCommand_StaleIssuedAtRejected(t *testing.T) {
+	t.Run("stale past", func(t *testing.T) {
+		assertRejectedExpired(t, time.Now().Add(-commandMaxAge-time.Minute).Unix())
+	})
+	t.Run("far future", func(t *testing.T) {
+		assertRejectedExpired(t, time.Now().Add(commandFutureTolerance+time.Hour).Unix())
+	})
+	t.Run("within tolerance passes", func(t *testing.T) {
+		c := newTestCoreClient(t)
+		st := &stubClientTransport{written: make(chan core.Frame, 4)}
+		c.SetTransport(st)
+		c.negCaps.Store([]string{core.CapControlCommands})
+		c.SetCommandHandler(func(context.Context, *corepb.ControlCommand) (corepb.CommandAckCode, string) {
+			return corepb.CommandAckCode_COMMAND_ACK_CODE_APPLIED, ""
+		})
+		p, err := core.Encode(&corepb.ControlCommand{
+			CommandId:    "cmd-ok",
+			IssuedAtUnix: time.Now().Add(-time.Minute).Unix(), // 容忍窗内
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		c.dispatchCommand(context.Background(), p)
+		c.seenCmdMu.Lock()
+		_, seen := c.seenCommands["cmd-ok"]
+		c.seenCmdMu.Unlock()
+		if !seen {
+			t.Error("in-window command not recorded in idempotency window")
+		}
+	})
+}
+
+// assertRejectedExpired 是时效拒绝的共享断言体：回 rejected ACK + handler 不执行。
+func assertRejectedExpired(t *testing.T, issuedAt int64) {
+	t.Helper()
+	c := newTestCoreClient(t)
+	st := &stubClientTransport{written: make(chan core.Frame, 4)}
+	c.SetTransport(st)
+	c.negCaps.Store([]string{core.CapControlCommands})
+	var called atomic.Bool
+	c.SetCommandHandler(func(context.Context, *corepb.ControlCommand) (corepb.CommandAckCode, string) {
+		called.Store(true)
+		return corepb.CommandAckCode_COMMAND_ACK_CODE_APPLIED, ""
+	})
+	p, err := core.Encode(&corepb.ControlCommand{CommandId: "cmd-stale", IssuedAtUnix: issuedAt})
+	if err != nil {
+		t.Fatal(err)
+	}
+	c.dispatchCommand(context.Background(), p)
+
+	if called.Load() {
+		t.Error("handler invoked for out-of-tolerance command")
+	}
+	c.seenCmdMu.Lock()
+	_, seenStale := c.seenCommands["cmd-stale"]
+	c.seenCmdMu.Unlock()
+	if seenStale {
+		t.Error("rejected command recorded in idempotency window")
+	}
+	deadline := time.After(2 * time.Second)
+	for {
+		select {
+		case f := <-st.written:
+			if f.Header.Type != core.TypeCommandAck {
+				t.Fatalf("unexpected frame 0x%02x", f.Header.Type)
+			}
+			var ack corepb.ControlCommandAck
+			if err := core.Decode(f.Payload, &ack); err != nil {
+				t.Fatal(err)
+			}
+			if ack.GetCode() == corepb.CommandAckCode_COMMAND_ACK_CODE_REJECTED {
+				if ack.GetMessage() != "command expired" {
+					t.Errorf("reject message = %q, want command expired", ack.GetMessage())
+				}
+				return
+			}
+		case <-deadline:
+			t.Fatal("no COMMAND_ACK(rejected) for out-of-tolerance command")
+		}
+	}
+}
+
 // TestDispatchCommand_SlotsFullFastReject 验证命令槽满时快失败：立即回
 // COMMAND_ACK(failed)（服务端 SendCommand 立刻拿到失败而非等满 ACK 超时）。
 func TestDispatchCommand_SlotsFullFastReject(t *testing.T) {
@@ -289,8 +375,12 @@ func TestDispatchCommand_SlotsFullFastReject(t *testing.T) {
 	})
 
 	// 先发 maxCommandHandlers 条（各自钉一个槽），再发一条触发满槽路径。
+	// issued_at 盖现在时刻：dispatchCommand 有时效校验（P1-5），零值必被拒。
 	for i := range maxCommandHandlers + 1 {
-		p, err := core.Encode(&corepb.ControlCommand{CommandId: "cmd-" + strconv.Itoa(i)})
+		p, err := core.Encode(&corepb.ControlCommand{
+			CommandId:    "cmd-" + strconv.Itoa(i),
+			IssuedAtUnix: time.Now().Unix(),
+		})
 		if err != nil {
 			t.Fatal(err)
 		}

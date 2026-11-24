@@ -27,6 +27,9 @@ import (
 	"testing"
 	"time"
 
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"google.golang.org/protobuf/proto"
@@ -162,26 +165,34 @@ func perfLogBody(size int) string {
 	return sb.String()[:size]
 }
 
-// perfBatchWire 构造 nSignals 条 log、目标 total 字节的 Batch 编码。
+// perfBatchWire 构造 nSignals 条 OTLP LogRecord、目标 total 字节的 Batch 编码
+// （直通模型：kind=LOGS + 实测 signal_count）。
 func perfBatchWire(t *testing.T, total, nSignals int) []byte {
 	t.Helper()
 	bodySize := total/nSignals - 64
 	if bodySize < 16 {
 		bodySize = 16
 	}
-	signals := make([]*core.SignalRecord, nSignals)
-	for i := range signals {
-		signals[i] = &core.SignalRecord{
-			SignalType: core.SignalTypeLog,
-			TimeUnixNs: time.Now().UnixNano(),
-			Body:       perfLogBody(bodySize),
+	recs := make([]*logspb.LogRecord, nSignals)
+	for i := range recs {
+		recs[i] = &logspb.LogRecord{
+			TimeUnixNano:   uint64(time.Now().UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			SeverityText:   "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
+				StringValue: perfLogBody(bodySize)}},
 		}
 	}
-	payload, err := core.MarshalSignalBatchCodec(corepb.Codec_CODEC_PROTO, &core.SignalBatch{Signals: signals})
+	payload, err := proto.Marshal(&logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}},
+	}}})
 	if err != nil {
-		t.Fatalf("marshal signal batch: %v", err)
+		t.Fatalf("marshal otlp logs: %v", err)
 	}
-	bw, err := core.Encode(&core.Batch{Seq: 1, EventsCount: uint32(nSignals), Payload: payload})
+	bw, err := core.Encode(&core.Batch{
+		Seq: 1, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf,
+		SignalCount: uint32(nSignals), Payload: payload,
+	})
 	if err != nil {
 		t.Fatalf("encode batch: %v", err)
 	}
@@ -435,11 +446,11 @@ func collectE2E(t *testing.T) (E2EMetrics, *LargeBatchRow) {
 	sb := smallBatch(1, 256)
 
 	// 每 batch 未压缩 wire 字节（吞吐口径）。
-	sbPayload, err := core.MarshalSignalBatchCodec(corepb.Codec_CODEC_PROTO, sb)
+	sbPayload, err := proto.Marshal(sb)
 	if err != nil {
 		t.Fatalf("marshal signal batch: %v", err)
 	}
-	sbWire, err := core.Encode(&core.Batch{EventsCount: 1, Payload: sbPayload})
+	sbWire, err := core.Encode(&core.Batch{Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: 1, Payload: sbPayload})
 	if err != nil {
 		t.Fatalf("encode batch: %v", err)
 	}
@@ -453,7 +464,7 @@ func collectE2E(t *testing.T) (E2EMetrics, *LargeBatchRow) {
 	var lastSeq uint64
 	for range nSteady {
 		probe.arm(lastSeq + 1)
-		s, err := client.SendBatch(context.Background(), sb)
+		s, err := client.SendOTLP(context.Background(), sb)
 		if err != nil {
 			t.Fatalf("SendBatch: %v", err)
 		}
@@ -482,18 +493,18 @@ func collectE2E(t *testing.T) (E2EMetrics, *LargeBatchRow) {
 
 	// 3) 大 batch（100×1KB）：异步吞吐 + 顺序采样延迟。
 	lb := smallBatch(100, 1024)
-	lbPayload, err := core.MarshalSignalBatchCodec(corepb.Codec_CODEC_PROTO, lb)
+	lbPayload, err := proto.Marshal(lb)
 	if err != nil {
 		t.Fatalf("marshal signal batch: %v", err)
 	}
-	lbWire, err := core.Encode(&core.Batch{EventsCount: 100, Payload: lbPayload})
+	lbWire, err := core.Encode(&core.Batch{Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: 100, Payload: lbPayload})
 	if err != nil {
 		t.Fatalf("encode batch: %v", err)
 	}
 	const nLarge = 100
 	lbStart := time.Now()
 	for range nLarge {
-		s, err := client.SendBatch(context.Background(), lb)
+		s, err := client.SendOTLP(context.Background(), lb)
 		if err != nil {
 			t.Fatalf("SendBatch (large): %v", err)
 		}
@@ -507,7 +518,7 @@ func collectE2E(t *testing.T) (E2EMetrics, *LargeBatchRow) {
 	var lbLat time.Duration
 	for range 20 {
 		probe.arm(lastSeq + 1)
-		s, err := client.SendBatch(context.Background(), lb)
+		s, err := client.SendOTLP(context.Background(), lb)
 		if err != nil {
 			t.Fatalf("SendBatch (large latency): %v", err)
 		}

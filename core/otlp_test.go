@@ -79,7 +79,7 @@ func TestDecodePayload_Rejects(t *testing.T) {
 // TestDecodePayload_AttrKeyReject 属性 key 超限/控制字符拒绝（值不限——OTLP
 // v1.9.0 起接收端必须接受任意值形态）。
 func TestDecodePayload_AttrKeyReject(t *testing.T) {
-	longKey := make([]byte, MaxSignalAttrKeyLen+1)
+	longKey := make([]byte, MaxOtlpAttrKeyLen+1)
 	msg := &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
 		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{{
 			Attributes: []*commonpb.KeyValue{{Key: string(longKey)}},

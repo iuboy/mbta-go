@@ -1,7 +1,7 @@
 package core
 
-// message.go：控制面消息类型别名 + 校验（r3）。
-// 数据模型（SignalBatch/TraceContext）沿用 signal.proto。
+// message.go：控制面消息类型别名 + 校验（r3）。数据面负载为 OTLP 直通
+// （core/otlp.go + 上游 OTLP proto），本文件不涉数据模型。
 
 import (
 	"fmt"
@@ -141,8 +141,8 @@ func ValidateHelloAck(a *corepb.HelloAck) error {
 		return NewError(ErrCodeAckModeBad, fmt.Sprintf("invalid ack_mode %v", a.GetAckMode()))
 	}
 	// 恶意/受损服务端防线：selected_capabilities 条数与单条长度钳制（服务端注册
-	// 能力集 ≤8）。CodecFor 对超长列表仅做前缀匹配，但 Decode 分配先于校验——
-	// 与 HELLO.capabilities 同一裁决。
+	// 能力集 ≤8）。分配先于校验是 varint/重复字段通病——与 HELLO.capabilities
+	// 同一裁决：先钳条数与长度再逐条处理。
 	if len(a.GetSelectedCapabilities()) > MaxHelloCaps {
 		return NewError(ErrCodeBadHandshake, fmt.Sprintf("selected_capabilities exceeds maximum %d entries", MaxHelloCaps))
 	}
@@ -192,5 +192,3 @@ func ValidateResultLevel(l corepb.ResultLevel) error {
 		return NewError(ErrCodeResultLevelBad, fmt.Sprintf("invalid result level %v", l))
 	}
 }
-
-// MarshalSignalBatchCodec / UnmarshalSignalBatchCodec 保留在 codec*.go。

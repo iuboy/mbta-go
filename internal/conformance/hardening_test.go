@@ -142,7 +142,7 @@ func TestDgram_RateLimitedSilentDrop(t *testing.T) {
 // sealDgram 封装一个 TypeDgram envelope（sealBatch 的 DGRAM 变体）。
 func (e *testEnv) sealDgram(t *testing.T, seq uint64, body string) []byte {
 	t.Helper()
-	batch := &core.Batch{Seq: seq, EventsCount: 1, Payload: makeSignalBatch(t, 1, body)}
+	batch := &core.Batch{Seq: seq, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: uint32(1), Payload: makeOTLPPayload(t, 1, body)}
 	bw, err := core.Encode(batch)
 	if err != nil {
 		t.Fatalf("encode batch: %v", err)
@@ -220,58 +220,5 @@ func TestFrame_UnknownTypesSkippedForwardCompat(t *testing.T) {
 	}
 	if string(pong.GetNonce()) != "\x01" {
 		t.Errorf("pong nonce = %x, want 01（连接在未知帧后存活）", pong.GetNonce())
-	}
-}
-
-// TestCbor_FullChain 验证 cbor 能力协商的整连接链路（spec §8.4）：HELLO 携带
-// cbor → selected 含 cbor → batch payload 以 CBOR 编码 seal/open → sink 收到
-// 解码后的事件。
-func TestCbor_FullChain(t *testing.T) {
-	sink := newSinkCapture()
-	env := startEnv(t, envConfig{
-		serverCaps: []string{core.CapCbor, core.CapTraceContext},
-		clientCaps: []string{core.CapCbor},
-		sink:       sink.handler,
-	})
-	found := false
-	for _, c := range env.ack.GetSelectedCapabilities() {
-		if c == core.CapCbor {
-			found = true
-		}
-	}
-	if !found {
-		t.Fatalf("selected_capabilities = %v, want cbor negotiated", env.ack.GetSelectedCapabilities())
-	}
-
-	sb := signalsOf(t, 2, "cbor-wire-body")
-	payloadWire, err := core.MarshalSignalBatchCodec(corepb.Codec_CODEC_CBOR, sb)
-	if err != nil {
-		t.Fatalf("marshal cbor: %v", err)
-	}
-	batch := &core.Batch{Seq: 1, EventsCount: 2, Payload: payloadWire}
-	bw, err := core.Encode(batch)
-	if err != nil {
-		t.Fatal(err)
-	}
-	envPayload, err := core.SealEnvelope(core.SealParams{
-		FrameType: core.TypeBatch, SessionID: env.sessionID, Seq: 1,
-		Compression: corepb.Compression_COMPRESSION_NONE, Keys: env.keys, BatchWire: bw,
-		DualMACKey: env.keys.DualMACKey,
-	})
-	if err != nil {
-		t.Fatalf("seal envelope: %v", err)
-	}
-	env.tr.DataIn <- MakeFrame(core.TypeBatch, envPayload)
-
-	ev := sink.waitEvent(t, 1, 5*time.Second)
-	if ev.Decoded == nil || len(ev.Decoded.Signals) != 2 {
-		t.Fatalf("sink decoded = %+v, want 2 signals via cbor codec", ev.Decoded)
-	}
-	if b, _ := ev.Decoded.Signals[0].Body.(string); b != "cbor-wire-body" {
-		t.Errorf("signal body = %q, want cbor-wire-body", b)
-	}
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
-	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
-		t.Errorf("result level = %v, want accepted", r.GetLevel())
 	}
 }

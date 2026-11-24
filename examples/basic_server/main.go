@@ -1,5 +1,5 @@
-// Package main 演示一个最小的 MBTA 服务端：接收 agent 连接，把事件批次投递给
-// 注册的 BatchHandler。
+// Package main 演示一个最小的 MBTA 服务端：接收 agent 连接，把 OTLP 日志批次
+// 投递给注册的 BatchHandler。
 package main
 
 import (
@@ -9,17 +9,27 @@ import (
 	"os/signal"
 	"syscall"
 
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+
 	mbtago "github.com/iuboy/mbta-go"
 	"github.com/iuboy/mbta-go/core"
 	v1 "github.com/iuboy/mbta-go/v1"
 )
 
-// demoHandler 打印收到的 signal 到控制台（core.BatchHandler 注册式投递面）。
+// demoHandler 打印收到的 OTLP 日志到控制台（core.BatchHandler 注册式投递面）。
 // accepted-only 模式下 done 无 wire 效果，但仍按契约调用以保持幂等语义。
 func demoHandler(_ context.Context, ev core.BatchEvent, done func(core.Outcome)) {
-	if ev.Decoded != nil {
-		for _, sig := range ev.Decoded.Signals {
-			fmt.Printf("[agent=%s] signal_type=%s body=%v\n", ev.Agent, sig.SignalType, sig.Body)
+	if ev.Logs != nil {
+		for _, rl := range ev.Logs.GetResourceLogs() {
+			for _, sl := range rl.GetScopeLogs() {
+				for _, rec := range sl.GetLogRecords() {
+					body := ""
+					if s, ok := rec.GetBody().GetValue().(*commonpb.AnyValue_StringValue); ok {
+						body = s.StringValue
+					}
+					fmt.Printf("[agent=%s] severity=%s body=%s\n", ev.Agent, rec.GetSeverityText(), body)
+				}
+			}
 		}
 	}
 	done(core.Outcome{Level: core.OutcomeAccepted})
@@ -30,8 +40,8 @@ func main() {
 	defer cancel()
 
 	server, err := mbtago.NewServer(
-		// SinkOptions{} 默认逐事件解码供给（Decoded 非 nil）；需要原始字节供给时
-		// 置 Raw=true，需要持久化确认时置 Durable=true（配合 policy ack_mode=durable）。
+		// 需要原始字节供给时置 Raw=true（Raw 为 OTLP protobuf 字节），需要持久化
+		// 确认时置 Durable=true（配合 policy ack_mode=durable）。
 		mbtago.WithSink(core.SinkOptions{}, demoHandler),
 		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{
 			"my-secret-token": "example-agent",

@@ -20,6 +20,9 @@ import (
 
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+
 	"github.com/iuboy/mbta-go/internal/protocol"
 )
 
@@ -154,18 +157,22 @@ func startClientEnvCfg(t *testing.T, cfg envConfig, datagram bool) (*protocol.Co
 	return cc, pipe
 }
 
-// signalsOf 构造 n 条 SignalBatch（body 控制尺寸）。
-func signalsOf(t *testing.T, n int, body string) *core.SignalBatch {
+// signalsOf 构造 n 条 LogRecord 的 OTLP LogsData（body 控制尺寸）。
+func signalsOf(t *testing.T, n int, body string) *logspb.LogsData {
 	t.Helper()
-	signals := make([]*core.SignalRecord, n)
-	for i := range signals {
-		signals[i] = &core.SignalRecord{
-			SignalType: core.SignalTypeLog,
-			TimeUnixNs: time.Now().UnixNano(),
-			Body:       body,
-		}
+	recs := make([]*logspb.LogRecord, 0, n)
+	for range n {
+		recs = append(recs, &logspb.LogRecord{
+			TimeUnixNano:   uint64(time.Now().UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			SeverityText:   "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
+				StringValue: body}},
+		})
 	}
-	return &core.SignalBatch{Signals: signals}
+	return &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}},
+	}}}
 }
 
 // waitDictActive 轮询等待 DICT 帧被 ReadControlLoop 消化（字典激活）。
@@ -188,7 +195,7 @@ func TestClientSendDatagram_UnreliablePath(t *testing.T) {
 	sink := newSinkCapture()
 	cc, pipe := startClientEnv(t, []string{core.CapDatagram}, true, sink)
 
-	seq, err := cc.SendDatagram(context.Background(), signalsOf(t, 4, "lossy-telemetry-payload"))
+	seq, err := cc.SendDatagramOTLP(context.Background(), signalsOf(t, 4, "lossy-telemetry-payload"))
 	if err != nil {
 		t.Fatalf("send datagram: %v", err)
 	}
@@ -226,7 +233,7 @@ func TestClientSendDatagram_FallbackReliable(t *testing.T) {
 				results <- seq
 			}
 		})
-		seq, err := cc.SendDatagram(context.Background(), signalsOf(t, 2, "fallback-reliable-payload"))
+		seq, err := cc.SendDatagramOTLP(context.Background(), signalsOf(t, 2, "fallback-reliable-payload"))
 		if err != nil {
 			t.Fatalf("send datagram (fallback): %v", err)
 		}
@@ -261,7 +268,7 @@ func TestClientSendDatagram_FallbackReliable(t *testing.T) {
 		cc.SetResultHandler(func(seq uint64, level string, code uint32, correlation string) {
 			results <- seq
 		})
-		seq, err := cc.SendDatagram(context.Background(), signalsOf(t, 2, "fallback-no-cap"))
+		seq, err := cc.SendDatagramOTLP(context.Background(), signalsOf(t, 2, "fallback-no-cap"))
 		if err != nil {
 			t.Fatalf("send datagram (no cap): %v", err)
 		}
@@ -290,12 +297,12 @@ func TestClientCompressionHeuristic(t *testing.T) {
 	cc, pipe := startClientEnv(t, nil, false, sink)
 
 	// 小批：batch wire < 4096B → NONE。
-	smallSeq, err := cc.SendBatch(context.Background(), signalsOf(t, 2, "tiny"))
+	smallSeq, err := cc.SendOTLP(context.Background(), signalsOf(t, 2, "tiny"))
 	if err != nil {
 		t.Fatalf("send small: %v", err)
 	}
 	// 大批：batch wire ≥ 4096B → ZSTD。
-	bigSeq, err := cc.SendBatch(context.Background(), signalsOf(t, 200, strings.Repeat("z", 32)))
+	bigSeq, err := cc.SendOTLP(context.Background(), signalsOf(t, 200, strings.Repeat("z", 32)))
 	if err != nil {
 		t.Fatalf("send big: %v", err)
 	}
@@ -373,7 +380,7 @@ func TestClientCompressionDictPath(t *testing.T) {
 
 	// 中等批次（> 512B 且 < 4096B）：仅字典路径会压缩。
 	sb := signalsOf(t, 24, strings.Repeat("d", 40))
-	seq, err := cc.SendBatch(context.Background(), sb)
+	seq, err := cc.SendOTLP(context.Background(), sb)
 	if err != nil {
 		t.Fatalf("send dict batch: %v", err)
 	}
@@ -390,8 +397,8 @@ func TestClientCompressionDictPath(t *testing.T) {
 	}
 	// 服务端 open（配置字典）→ sink 收到完整 payload。
 	ev := sink.waitEvent(t, 1, 5*time.Second)
-	if ev.Meta.Seq != seq || ev.Decoded == nil || len(ev.Decoded.Signals) != 24 {
-		t.Errorf("sink event mismatch: seq %d, decoded signals %d", ev.Meta.Seq, len(ev.Decoded.Signals))
+	if ev.Meta.Seq != seq || ev.Logs == nil || len(logRecords(ev.Logs)) != 24 {
+		t.Errorf("sink event mismatch: seq %d, decoded records %d", ev.Meta.Seq, len(logRecords(ev.Logs)))
 	}
 }
 
@@ -408,9 +415,9 @@ func TestClientSendDatagram_NonceSharedCounter(t *testing.T) {
 			err error
 		)
 		if i%2 == 0 {
-			seq, err = cc.SendDatagram(context.Background(), signalsOf(t, 1, "cross-channel"))
+			seq, err = cc.SendDatagramOTLP(context.Background(), signalsOf(t, 1, "cross-channel"))
 		} else {
-			seq, err = cc.SendBatch(context.Background(), signalsOf(t, 1, "cross-channel"))
+			seq, err = cc.SendOTLP(context.Background(), signalsOf(t, 1, "cross-channel"))
 		}
 		if err != nil {
 			t.Fatalf("send #%d: %v", i, err)

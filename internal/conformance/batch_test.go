@@ -53,19 +53,17 @@ func TestBatch_AcceptedOnly_TerminalAndCredit(t *testing.T) {
 	if ev.Agent != env.cfg.agentID {
 		t.Errorf("sink agent = %q, want %q", ev.Agent, env.cfg.agentID)
 	}
-	if ev.Meta.EventsCount != 1 {
-		t.Errorf("sink meta.events_count = %d, want 1", ev.Meta.EventsCount)
+	if ev.Meta.SignalCount != 1 {
+		t.Errorf("sink meta.signal_count = %d, want 1", ev.Meta.SignalCount)
 	}
-	if ev.Raw != nil {
-		t.Error("sink raw supplied although SinkOptions.Raw=false")
-	}
-	// Decoded 供给的正确性由 TestSink_DecodedSupply 单独断言（bug-B 修复后为回归项）。
+	// 批次 2：Raw 恒为 OTLP payload 原始字节（SinkOptions.Raw 仅决定是否额外
+	// 供给类型化 Logs；Raw 本身不再受该开关约束）。
 }
 
-// TestSink_DecodedSupply 验证 SinkOptions.Raw=false 时 Decoded 必须供给解码后的
-// SignalBatch。
+// TestSink_DecodedSupply 验证 SinkOptions.Raw=false 时类型化 Logs 必须供给
+// 解码后的 OTLP Data 消息。
 //
-// 回归（bug-B 已修复）：makeEvent 供给 decodeAndValidate 解码后的 SignalBatch，
+// 回归（bug-B 已修复）：makeEvent 供给 decodeAndValidate 解码后的 OTLP 消息，
 // 解码失败不再静默吞错。
 func TestSink_DecodedSupply(t *testing.T) {
 	sink := newSinkCapture()
@@ -74,11 +72,11 @@ func TestSink_DecodedSupply(t *testing.T) {
 	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
 
 	ev := sink.waitEvent(t, 1, 5*time.Second)
-	if ev.Decoded == nil {
-		t.Fatal("Decoded = nil although SinkOptions.Raw=false（makeEvent 解码了错误的字节层）")
+	if ev.Logs == nil {
+		t.Fatal("Logs = nil although SinkOptions.Raw=false（makeEvent 解码了错误的字节层）")
 	}
-	if len(ev.Decoded.Signals) != 1 || ev.Decoded.Signals[0].SignalType != core.SignalTypeLog {
-		t.Errorf("decoded signals = %+v, want 1 log signal", ev.Decoded.Signals)
+	if len(logRecords(ev.Logs)) != 1 || logRecords(ev.Logs)[0].GetSeverityText() != "INFO" {
+		t.Errorf("decoded records = %+v, want 1 INFO log record", logRecords(ev.Logs))
 	}
 }
 
@@ -196,7 +194,7 @@ func TestBatch_Rejected_EnvelopeOpenFail(t *testing.T) {
 	env := startEnv(t, envConfig{sink: sink.handler})
 
 	// 用错误 session_id 封装（服务端以真实 session_id 开箱 → AD 失配）。
-	batch := &core.Batch{Seq: 3, EventsCount: 1, Payload: makeSignalBatch(t, 1, "x")}
+	batch := &core.Batch{Seq: 3, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: 1, Payload: makeOTLPPayload(t, 1, "x")}
 	bw, err := core.Encode(batch)
 	if err != nil {
 		t.Fatal(err)
@@ -228,8 +226,11 @@ func TestBatch_Rejected_TooLarge(t *testing.T) {
 		maxBatchBytes: 128,
 		sink:          sink.handler,
 	})
-	// batch 编码（proto）远超 128B：SignalRecord 带 512B body。
-	batch := &core.Batch{Seq: 4, EventsCount: 1, Payload: makeSignalBatch(t, 1, longBody(512))}
+	// batch 编码（proto）远超 128B：LogRecord 带 512B body。
+	batch := &core.Batch{
+		Seq: 4, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf,
+		SignalCount: 1, Payload: makeOTLPPayload(t, 1, longBody(512)),
+	}
 	bw, err := core.Encode(batch)
 	if err != nil {
 		t.Fatal(err)
@@ -265,10 +266,10 @@ func TestBatch_RawSink(t *testing.T) {
 
 	ev := sink.waitEvent(t, 1, 5*time.Second)
 	if len(ev.Raw) == 0 {
-		t.Error("sink raw empty although SinkOptions.Raw=true")
+		t.Error("sink raw empty; want OTLP payload bytes")
 	}
-	if ev.Decoded != nil {
-		t.Error("sink decoded supplied although SinkOptions.Raw=true")
+	if ev.Logs == nil {
+		t.Error("typed Logs not supplied")
 	}
 }
 
@@ -305,7 +306,7 @@ func TestBatch_AllCompressions_HandlerPath(t *testing.T) {
 				t.Fatalf("%v: result = %v/%d, want accepted/ok", comp, r.GetLevel(), r.GetCode())
 			}
 			ev := sink.waitEvent(t, 1, 5*time.Second)
-			if ev.Decoded == nil || len(ev.Decoded.Signals) != 1 || ev.Decoded.Signals[0].Body != body {
+			if ev.Logs == nil || len(logRecords(ev.Logs)) != 1 || logRecordBody(logRecords(ev.Logs)[0]) != body {
 				t.Errorf("%v: sink payload mismatch after decompress", comp)
 			}
 		})

@@ -242,17 +242,11 @@ func (c *Client) Connect(ctx context.Context) error {
 	return err
 }
 
-// SendBatch 通过 MBTA-NTLS 协议发送一个 SignalBatch，返回分配的 seq。
-// 委托给 CoreClient.SendBatch。opts 携带 per-call 发送选项（如 core.WithTraceContext）。
-func (c *Client) SendBatch(ctx context.Context, signalBatch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	return c.core.SendBatch(ctx, signalBatch, opts...)
-}
-
-// SendDatagram 在 TCP binding 上必然降级：传输无不可靠通道（SupportsDatagram=false），
-// 委托 CoreClient.SendDatagram 自动走可靠 SendBatch 路径（返回 seq、消耗 credit）。
-// 保持与 v1 binding 同形 API 面，调用方代码无需按 binding 分支。
-func (c *Client) SendDatagram(ctx context.Context, signalBatch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	return c.core.SendDatagram(ctx, signalBatch, opts...)
+// SendDatagramOTLP 以不可靠通道发送一个 OTLP Data 消息（at-most-once，豁免
+// credit）。协商未含 datagram 能力或传输不支持时，降级为可靠 SendOTLP（语义与
+// 直接调用一致）——调用方无需感知 binding 差异。
+func (c *Client) SendDatagramOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	return c.core.SendDatagramOTLP(ctx, msg, opts...)
 }
 
 // SendOTLP 以 OTLP 直通路径发送一个 OTLP Data 消息（与 [v1.Client.SendOTLP]

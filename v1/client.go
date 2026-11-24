@@ -347,18 +347,11 @@ func openDataStream(ctx context.Context, conn *Conn) (streamPicker, error) {
 	return newSingleStream(&quicStreamWrapper{stream: ds, idx: 0}), nil
 }
 
-// SendBatch 通过 MBTA 协议发送 SignalBatch，返回分配的 seq。
-//
-// opts 携带 per-call 发送选项（如 core.WithTraceContext），透传给协议核心。
-func (c *Client) SendBatch(ctx context.Context, signalBatch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	return c.core.SendBatch(ctx, signalBatch, opts...)
-}
-
-// SendDatagram 以 QUIC DATAGRAM 不可靠通道发送（at-most-once，豁免 credit）。
-// 协商未含 datagram 能力或连接未启用 DATAGRAM 扩展时，降级为可靠 SendBatch
-// 路径（消耗 credit、有 RESULT 反馈）——语义与直接调用 SendBatch 一致。
-func (c *Client) SendDatagram(ctx context.Context, signalBatch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	return c.core.SendDatagram(ctx, signalBatch, opts...)
+// SendDatagramOTLP 以不可靠通道发送一个 OTLP Data 消息（at-most-once，豁免
+// credit）。协商未含 datagram 能力或传输不支持时，降级为可靠 SendOTLP（语义与
+// 直接调用一致）——调用方无需感知 binding 差异。
+func (c *Client) SendDatagramOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	return c.core.SendDatagramOTLP(ctx, msg, opts...)
 }
 
 // SendOTLP 以 OTLP 直通路径发送一个 OTLP Data 消息（LogsData/MetricsData/

@@ -138,7 +138,7 @@ func TestRedirect_ClientHandlerPanicRecovered(t *testing.T) {
 	if cc.IsClosed() {
 		t.Fatal("client closed after redirect handler panic, want alive")
 	}
-	if _, err := cc.SendBatch(context.Background(), signalsOf(t, 1, "post-panic")); err != nil {
+	if _, err := cc.SendOTLP(context.Background(), signalsOf(t, 1, "post-panic")); err != nil {
 		t.Fatalf("SendBatch after redirect handler panic: %v", err)
 	}
 }

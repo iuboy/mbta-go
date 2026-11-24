@@ -21,6 +21,47 @@ v0.1.0–v0.7.0 标签已从仓库（本地与 GitHub）移除，其变更条目
 
 ## [Unreleased]
 
+### 新特性（2026-11-24 第四批：OTLP 直通批次 2——旧模型删除 + P3 快赢）
+
+- **Batch 负载仅 OTLP 直通**（方案 B 裁决 3 落地）：旧 SignalBatch 平行模型整体
+  删除，`Batch.payload` 恒为 OTLP Data 消息（proto 编码）。`Batch` 新增 reserved
+  3/4（旧 trace/events_count，字段号与名称均不复用）与 reserved 10/11；空壳
+  `Codec` 枚举删除（编号保留不复用）；payload 编码恒 `PAYLOAD_ENCODING_OTLP_PROTOBUF`。
+- **P3 帧写合并**：`Frame.Write` 将 header+varint 长度+payload 合并单缓冲单次
+  写出（TCP 系小帧少一次 syscall 与半写窗口）。
+- **P3 AEAD 复用**：`SessionKeys` 派生时缓存 `cipher.AEAD`，Seal/Open 不再每次
+  重复 `NewAEAD`（Wipe 同步释放）。
+
+### 破坏性变更（2026-11-24 第四批：批次 2 删除旧模型）
+
+- **删除旧模型 wire 面**：`proto/signal.proto`/`corepb/signal.pb.go`/`core/signal.go`
+  删除；`Batch.encoding` 零值（旧 SignalBatch）不再有效——接收端对零值 encoding
+  与零值 kind 一律 `batch_invalid`（fail-closed）。旧实现发来的批次被新服务端拒绝，
+  新客户端的批次被旧服务端拒绝（两批发版间不互通，属预期）。
+- **删除 proto/CBOR 双 codec**：`core/codec*.go`、`CodecFor`、`RegisterCodec` 与
+  `cbor` 能力语义删除（常量保留，append-only；协商选中后无效果）。`trace_context`
+  能力同理失效（W3C 上下文改经 OTLP Span 原生字段与约定属性 `w3c.tracestate`
+  承载，spec 附录 B.1）。
+- **发送 API 换面**（facade/v1/ntls/internal/protocol 四层对称）：`SendBatch`/
+  `SendDatagram`（SignalBatch 形态）删除，替换为 `SendOTLP`/`SendLogs`/
+  `SendMetrics`/`SendTraces`/`SendProfiles`/`SendDatagramOTLP`；`WithTraceContext`
+  发送选项删除（trace 面不再由 MBTA 校验）。
+- **Sink 供给路径换面**：`BatchEvent.Decoded` 删除，替换为按 `Meta.Kind` 类型化的
+  `Logs/Metrics/Traces/Profiles`；`BatchEvent.Raw` = OTLP payload 原始字节；
+  `BatchMeta` 删除 `EventsCount`/`Trace`。
+- **校验面收缩**：`core/validation.go` 删除 W3C trace 校验与 SignalBatch 字符串
+  字段校验（`ValidateBatchTraceContext` 等）——payload 内字符串不再由 MBTA 过滤，
+  日志注入防线外移到下游打印侧（`SanitizeForLog` 保留，spec §11.3 修订）。
+
+### 修复（安全 / DoS，2026-11-24 第四批）
+
+- **命令时效校验（审查 P1-5 降级解）**：COMMAND `issued_at` 早于 10min 或超前
+  2min 一律拒绝（`COMMAND_ACK rejected: command expired`）——重放的历史命令帧
+  不再无限期可执行。控制平面完整认证（重放会话不可下发命令）仍为开放项，见
+  审查报告 P1-5。
+- **会话 ID 日志十六进制化**：协议层日志中的会话标识统一 hex 编码输出（此前
+  裸字节直接进日志，不可读且有日志注入面）。
+
 ### 新特性（2026-11-24 第三批：spec 批次 1 修订 + P2 配置面）
 
 - **spec 批次 1 修订补完**：§4.3 Batch 字段表双模型化（kind/encoding/signal_count/

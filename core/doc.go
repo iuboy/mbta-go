@@ -13,15 +13,14 @@
 //   - sink（sink.go）：注册式投递契约（SinkOptions + BatchHandler + done(Outcome)）。
 //   - auth（auth.go）：TokenValidator（ResolveToken 必选）+ token_proof 验证。
 //   - cipher（cipher.go）：profile 密码组合（intl/gm）。
-//   - codec（codec*.go）：SignalBatch 编解码（proto 默认 / cbor；解码侧条数/深度上限）。
-//   - signal（signal.go）：七类信号数据模型（log/gauge/counter/histogram/summary/
-//     span/profile，对齐 OTLP——spec 附录 B 的 signal_type 注册表）与逐字段校验。
+//   - otlp（otlp.go）：Batch OTLP 直通解码与结构限流（批次 2：payload = OTLP
+//     Data 消息，schema 权威 = opentelemetry-proto；spec §4.3a/附录 B）。
 //   - metrics（metrics.go）：MBTAMetrics/Metrics 可观测性接口（prometheus 实现）。
 //   - validation（validation.go）：不可信输入防线（长度/控制字符/host:port 校验、
 //     SanitizeForLog——spec §11.3）。
 //   - errors（errors.go）：数字错误码注册表（wire 只传数字；append-only）。
 //   - types（types.go）：帧类型注册表（append-only）与通道域判定。
-//   - send_option（send_option.go）：SendBatch 的 per-call 发送选项（trace 上下文等）。
+//   - send_option（send_option.go）：SendOTLP 的 per-call 发送选项（correlation）。
 //   - dedup（deduper.go）：CorrelationDeduper（跨连接 at-least-once 边界的应用层幂等）。
 //   - ulid（ulid.go）：会话 ID 生成。
 package core

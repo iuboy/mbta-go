@@ -409,6 +409,15 @@ func (c *CoreClient) dispatchCommand(ctx context.Context, payload []byte) {
 		slog.Warn("command id exceeds length limit; ignoring", "len", len(cmd.CommandId))
 		return
 	}
+	// issued_at 时效校验（P1-5 降级防线）：服务端签发时间偏离本地时钟超过容忍窗
+	// （过去 10min / 未来 2min）即拒绝——陈旧签发重放与明显伪造的时戳在此拦截。
+	// 命令的最终授权仍在服务端 RBAC+审计；本检查只收窄重放窗口。
+	if age := time.Since(time.Unix(cmd.GetIssuedAtUnix(), 0)); age > commandMaxAge || age < -commandFutureTolerance {
+		slog.Warn("command issued_at outside tolerance; rejecting",
+			"command_id", cmd.CommandId, "age", age.Round(time.Second))
+		c.sendCommandAck(cmd.CommandId, corepb.CommandAckCode_COMMAND_ACK_CODE_REJECTED, "command expired")
+		return
+	}
 	// 幂等簿记：记录已见 command_id（有界防膨胀）。满时环形淘汰最旧条目——
 	// 整体清空会把刚插入的 ID 一并遗忘，服务端重发窗口内的重复命令将重复执行
 	// （RESTART 类有实际危害），恰好击穿本机制唯一的防御目的。
@@ -438,6 +447,13 @@ func (c *CoreClient) dispatchCommand(ctx context.Context, payload []byte) {
 		c.sendCommandAck(cmd.CommandId, corepb.CommandAckCode_COMMAND_ACK_CODE_FAILED, "command concurrency limit")
 	}
 }
+
+// commandMaxAge / commandFutureTolerance 是命令签发时戳的时效容忍窗
+// （过去 10min / 未来 2min——覆盖常规时钟漂移与排队延迟）。
+const (
+	commandMaxAge          = 10 * time.Minute
+	commandFutureTolerance = 2 * time.Minute
+)
 
 // maxSeenCommands 是命令幂等窗口容量（重发窗口远小于此界）。
 const maxSeenCommands = 256

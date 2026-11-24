@@ -9,6 +9,11 @@ import (
 
 	"google.golang.org/protobuf/proto"
 
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+	metricspb "go.opentelemetry.io/proto/slim/otlp/metrics/v1"
+	profilespb "go.opentelemetry.io/proto/slim/otlp/profiles/v1development"
+	tracepb "go.opentelemetry.io/proto/slim/otlp/trace/v1"
+
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	ntls "github.com/iuboy/mbta-go/ntls"
@@ -60,9 +65,8 @@ type CommandHandler func(ctx context.Context, cmd *corepb.ControlCommand) (corep
 // versionedClient 以统一接口包装版本专属客户端（facade 方法直接透传）。
 type versionedClient interface {
 	Connect(ctx context.Context) error
-	SendBatch(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
-	SendDatagram(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
 	SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error)
+	SendDatagramOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error)
 	Close() error
 	State() string
 	SetResultHandler(handler ResultHandler)
@@ -237,42 +241,13 @@ func (c *Client) Connect(ctx context.Context) error {
 	return nil
 }
 
-// SendBatch 通过活动连接发送 batch，返回协议分配的 seq（供 ResultHandler 对账）。
-// opts 携带 per-call 选项（如 WithTraceContext），不传则与旧行为一致。
-// RLock 保护防止与 Close 竞态（Close 的 Lock 等待 RLock 释放，保证串行化）。
-func (c *Client) SendBatch(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	if c.client == nil {
-		return 0, core.NewError(core.ErrCodeSession, "not connected (call Connect first)")
-	}
-
-	return c.client.SendBatch(ctx, batch, opts...)
-}
-
-// SendDatagram 以不可靠通道发送 batch（at-most-once，豁免 credit），返回分配的 seq。
-// 需协商 datagram 能力且传输支持（QUIC DATAGRAM，两侧启用扩展）；任一不满足时
-// 降级为可靠 SendBatch 路径（消耗 credit、有 RESULT 反馈）——调用方无需感知 binding
-// 差异。RLock 保护同 SendBatch。
-func (c *Client) SendDatagram(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	c.mu.RLock()
-	defer c.mu.RUnlock()
-
-	if c.client == nil {
-		return 0, core.NewError(core.ErrCodeSession, "not connected (call Connect first)")
-	}
-
-	return c.client.SendDatagram(ctx, batch, opts...)
-}
-
 // SendOTLP 以 OTLP 直通路径发送一个 OTLP Data 消息（LogsData / MetricsData /
 // TracesData / ProfilesData 之一，可靠 BATCH），返回分配的 seq。
 //
 // kind 由消息类型推导；signal_count 按实际记录数填充；kind=PROFILES 自动携带
 // 当前 development version 并要求 profiles 能力已协商；payload 超出协商的
 // max_batch_bytes 时本地报错（不消耗 seq/credit）。opts 携带 per-call 选项
-// （如 WithCorrelation）。RLock 保护同 SendBatch。
+// （如 WithCorrelation）。RLock 保护防与 Close 竞态。
 func (c *Client) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
@@ -282,6 +257,41 @@ func (c *Client) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.S
 	}
 
 	return c.client.SendOTLP(ctx, msg, opts...)
+}
+
+// SendLogs 是 SendOTLP(LogsData) 的类型安全便捷面。
+func (c *Client) SendLogs(ctx context.Context, logs *logspb.LogsData, opts ...core.SendOption) (uint64, error) {
+	return c.SendOTLP(ctx, logs, opts...)
+}
+
+// SendMetrics 是 SendOTLP(MetricsData) 的类型安全便捷面。
+func (c *Client) SendMetrics(ctx context.Context, metrics *metricspb.MetricsData, opts ...core.SendOption) (uint64, error) {
+	return c.SendOTLP(ctx, metrics, opts...)
+}
+
+// SendTraces 是 SendOTLP(TracesData) 的类型安全便捷面。
+func (c *Client) SendTraces(ctx context.Context, traces *tracepb.TracesData, opts ...core.SendOption) (uint64, error) {
+	return c.SendOTLP(ctx, traces, opts...)
+}
+
+// SendProfiles 是 SendOTLP(ProfilesData) 的类型安全便捷面（需 profiles 能力）。
+func (c *Client) SendProfiles(ctx context.Context, profiles *profilespb.ProfilesData, opts ...core.SendOption) (uint64, error) {
+	return c.SendOTLP(ctx, profiles, opts...)
+}
+
+// SendDatagramOTLP 以不可靠通道（QUIC DATAGRAM）发送 OTLP Data 消息
+// （at-most-once，豁免 credit），返回分配的 seq。需协商 datagram 能力且传输支持；
+// 任一不满足时降级为可靠 SendOTLP——调用方无需感知 binding 差异。RLock 保护同
+// SendOTLP。
+func (c *Client) SendDatagramOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.client == nil {
+		return 0, core.NewError(core.ErrCodeSession, "not connected (call Connect first)")
+	}
+
+	return c.client.SendDatagramOTLP(ctx, msg, opts...)
 }
 
 // Close 关闭客户端并释放全部资源。Close 后不可重连（Connect 返回错误）。
@@ -459,9 +469,8 @@ func (c *Client) initNTLSClient() (versionedClient, error) {
 // 客户端漏实现公共方法在此直接编译失败（拷贝点对称性从事故纪律升级为类型约束）。
 type versionedCore[C any] interface {
 	Connect(ctx context.Context) error
-	SendBatch(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
-	SendDatagram(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
 	SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error)
+	SendDatagramOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error)
 	Close() error
 	State() core.State
 	SetResultHandler(handler func(seq uint64, level string, code uint32, correlation string))
@@ -477,14 +486,11 @@ type versionWrapper[C versionedCore[C]] struct {
 }
 
 func (w *versionWrapper[C]) Connect(ctx context.Context) error { return w.client.Connect(ctx) }
-func (w *versionWrapper[C]) SendBatch(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	return w.client.SendBatch(ctx, batch, opts...)
-}
-func (w *versionWrapper[C]) SendDatagram(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	return w.client.SendDatagram(ctx, batch, opts...)
-}
 func (w *versionWrapper[C]) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
 	return w.client.SendOTLP(ctx, msg, opts...)
+}
+func (w *versionWrapper[C]) SendDatagramOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	return w.client.SendDatagramOTLP(ctx, msg, opts...)
 }
 func (w *versionWrapper[C]) Close() error  { return w.client.Close() }
 func (w *versionWrapper[C]) State() string { return w.client.State().String() }

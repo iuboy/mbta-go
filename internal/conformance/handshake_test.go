@@ -11,6 +11,7 @@ package conformance
 import (
 	"context"
 	"crypto/hmac"
+	"fmt"
 	"slices"
 	"sync"
 	"testing"
@@ -19,6 +20,11 @@ import (
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"github.com/iuboy/mbta-go/internal/protocol"
+	"google.golang.org/protobuf/proto"
+
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+
 	"github.com/iuboy/mbta-go/internal/testutil"
 )
 
@@ -285,21 +291,44 @@ func completeHandshake(t *testing.T, env *testEnv, cfg envConfig) {
 	env.sessionID = ack.GetSessionId()
 }
 
-// makeSignalBatch 构造 n 条 log signal 的 SignalBatch（proto 编码 payload）。
-func makeSignalBatch(t *testing.T, n int, body string) []byte {
-	t.Helper()
-	signals := make([]*core.SignalRecord, n)
-	for i := range signals {
-		signals[i] = &core.SignalRecord{
-			SignalType: core.SignalTypeLog,
-			TimeUnixNs: time.Now().UnixNano(),
-			Body:       body,
+// logRecords 返回 LogsData 中全部 LogRecord（平铺，测试断言用）。
+func logRecords(d *logspb.LogsData) []*logspb.LogRecord {
+	var out []*logspb.LogRecord
+	for _, rl := range d.GetResourceLogs() {
+		for _, sl := range rl.GetScopeLogs() {
+			out = append(out, sl.GetLogRecords()...)
 		}
 	}
-	wire, err := core.MarshalSignalBatchCodec(corepb.Codec_CODEC_PROTO,
-		&core.SignalBatch{Signals: signals})
+	return out
+}
+
+// logRecordBody 取 LogRecord body 的字符串值（非字符串返回 %v 渲染）。
+func logRecordBody(r *logspb.LogRecord) string {
+	if s, ok := r.GetBody().GetValue().(*commonpb.AnyValue_StringValue); ok {
+		return s.StringValue
+	}
+	return fmt.Sprintf("%v", r.GetBody().GetValue())
+}
+
+// makeOTLPPayload 构造 n 条 log LogRecord 的 LogsData protobuf 编码
+// （批次 2：Batch.payload = OTLP Data 消息直通）。
+func makeOTLPPayload(t *testing.T, n int, body string) []byte {
+	t.Helper()
+	recs := make([]*logspb.LogRecord, 0, n)
+	for range n {
+		recs = append(recs, &logspb.LogRecord{
+			TimeUnixNano:   uint64(time.Now().UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			SeverityText:   "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
+				StringValue: body}},
+		})
+	}
+	wire, err := proto.Marshal(&logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}},
+	}}})
 	if err != nil {
-		t.Fatalf("marshal signal batch: %v", err)
+		t.Fatalf("marshal otlp logs: %v", err)
 	}
 	return wire
 }
@@ -315,8 +344,10 @@ func (e *testEnv) sealBatch(t *testing.T, seq uint64, body, corr string, innerSe
 	batch := &core.Batch{
 		Seq:         inner,
 		Correlation: corr,
-		EventsCount: 1,
-		Payload:     makeSignalBatch(t, 1, body),
+		Kind:        core.SignalKindLogs,
+		Encoding:    core.PayloadEncodingOTLPProtobuf,
+		SignalCount: 1,
+		Payload:     makeOTLPPayload(t, 1, body),
 	}
 	bw, err := core.Encode(batch)
 	if err != nil {

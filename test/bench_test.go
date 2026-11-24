@@ -21,12 +21,18 @@ import (
 	"crypto/tls"
 	"fmt"
 	"net"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
 
 	mbtago "github.com/iuboy/mbta-go"
+	"google.golang.org/protobuf/proto"
+
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	v1 "github.com/iuboy/mbta-go/v1"
@@ -229,15 +235,18 @@ func (c *rawClient) handshake(ctx context.Context) error {
 	return nil
 }
 
-// sendBatch 构造并写入一个 BATCH 帧：Batch 编码 → SealEnvelope → data stream 帧写。
-// 返回分配的 seq 与未压缩 batch wire 字节数（吞吐口径）。
-func (c *rawClient) sendBatch(sb *core.SignalBatch) (uint64, int, error) {
+// sendBatch 构造并写入一个 BATCH 帧（OTLP 直通）：Batch 编码 → SealEnvelope →
+// data stream 帧写。返回分配的 seq 与未压缩 batch wire 字节数（吞吐口径）。
+func (c *rawClient) sendBatch(msg proto.Message) (uint64, int, error) {
 	seq := c.seq.Add(1)
-	batchWire, err := core.MarshalSignalBatchCodec(corepb.Codec_CODEC_PROTO, sb)
+	payload, err := proto.Marshal(msg)
 	if err != nil {
 		return 0, 0, err
 	}
-	bw, err := core.Encode(&core.Batch{Seq: seq, EventsCount: uint32(len(sb.Signals)), Payload: batchWire})
+	bw, err := core.Encode(&core.Batch{
+		Seq: seq, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf,
+		SignalCount: 1, Payload: payload,
+	})
 	if err != nil {
 		return 0, 0, err
 	}
@@ -363,6 +372,23 @@ func (p *resultLatencyProbe) waitTimeout(d time.Duration) (time.Duration, bool) 
 	}
 }
 
+// benchLogs 构造 n 条 LogRecord 的 OTLP LogsData（body 'x' 平铺 bodySize 字节）。
+func benchLogs(n int, bodySize int) *logspb.LogsData {
+	recs := make([]*logspb.LogRecord, n)
+	for i := range recs {
+		recs[i] = &logspb.LogRecord{
+			TimeUnixNano:   uint64(time.Now().UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			SeverityText:   "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
+				StringValue: strings.Repeat("x", bodySize)}},
+		}
+	}
+	return &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}},
+	}}}
+}
+
 // --- E2E 基准 ---
 
 // BenchmarkE2E_Handshake_1RTT 完整 1-RTT 握手：QUIC/TLS dial + HELLO/ACK +
@@ -394,7 +420,7 @@ func BenchmarkE2E_Handshake_1RTT(b *testing.B) {
 func BenchmarkE2E_RawSendBatch_Throughput(b *testing.B) {
 	addr, sink := startBenchServer(b)
 	c := benchRawClient(b, addr)
-	sb := smallBatch(1, 256)
+	sb := benchLogs(1, 256)
 
 	// 预取 wire 大小作为 SetBytes 口径（每迭代相同）。
 	_, n, err := c.sendBatch(sb)
@@ -442,7 +468,7 @@ func BenchmarkE2E_FacadeSendBatch_Throughput(b *testing.B) {
 	client := benchFacadeClient(b, addr)
 	results := newResultCollector()
 	client.SetResultHandler(results.handler)
-	sb := smallBatch(1, 256)
+	sb := benchLogs(1, 256)
 
 	b.SetBytes(256)
 	b.ReportAllocs()
@@ -450,7 +476,7 @@ func BenchmarkE2E_FacadeSendBatch_Throughput(b *testing.B) {
 	for b.Loop() {
 		backoff := time.Millisecond
 		for {
-			if _, err := client.SendBatch(context.Background(), sb); err != nil {
+			if _, err := client.SendOTLP(context.Background(), sb); err != nil {
 				if core.CodeNumOf(err) == core.CodeWindowExceeded {
 					time.Sleep(backoff)
 					if backoff *= 2; backoff > 8*time.Millisecond {
@@ -480,7 +506,7 @@ func BenchmarkE2E_ResultLatency(b *testing.B) {
 	client := benchFacadeClient(b, addr)
 	probe := newResultLatencyProbe()
 	client.SetResultHandler(probe.handler)
-	sb := smallBatch(1, 256)
+	sb := benchLogs(1, 256)
 
 	b.ReportAllocs()
 	b.ResetTimer()
@@ -488,7 +514,7 @@ func BenchmarkE2E_ResultLatency(b *testing.B) {
 	for b.Loop() {
 		next++
 		probe.arm(next) // seq 连接级从 1 起，可预测
-		if _, err := client.SendBatch(context.Background(), sb); err != nil {
+		if _, err := client.SendOTLP(context.Background(), sb); err != nil {
 			b.Fatal(err)
 		}
 		if _, ok := probe.waitTimeout(10 * time.Second); !ok {
@@ -506,13 +532,13 @@ func BenchmarkE2E_LargeBatch_100x1KB(b *testing.B) {
 	client := benchFacadeClient(b, addr)
 	results := newResultCollector()
 	client.SetResultHandler(results.handler)
-	sb := smallBatch(100, 1024)
+	sb := benchLogs(100, 1024)
 
 	b.SetBytes(100 * 1024)
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, err := client.SendBatch(context.Background(), sb); err != nil {
+		if _, err := client.SendOTLP(context.Background(), sb); err != nil {
 			b.Fatal(err)
 		}
 	}

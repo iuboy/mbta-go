@@ -59,14 +59,14 @@ func TestClient_TTLExpiryRejectsSend(t *testing.T) {
 	cc, _ := startClientEnv(t, nil, false, newSinkCapture())
 
 	// 正常发送可用（expiry 在远未来）。
-	if _, err := cc.SendBatch(t.Context(), signalsOf(t, 1, "alive")); err != nil {
+	if _, err := cc.SendOTLP(t.Context(), signalsOf(t, 1, "alive")); err != nil {
 		t.Fatalf("SendBatch before expiry: %v", err)
 	}
 
 	// 手动把 expiry 置为过去（等价于会话超时）。
 	cc.OverrideExpiry(time.Now().Add(-time.Second).Unix())
 
-	_, err := cc.SendBatch(t.Context(), signalsOf(t, 1, "expired"))
+	_, err := cc.SendOTLP(t.Context(), signalsOf(t, 1, "expired"))
 	if err == nil {
 		t.Fatal("SendBatch after expiry accepted, want rejection")
 	}

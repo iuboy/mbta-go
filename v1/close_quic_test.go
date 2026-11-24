@@ -28,6 +28,9 @@ import (
 	"testing"
 	"time"
 
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"github.com/iuboy/mbta-go/internal/protocol"
@@ -148,11 +151,15 @@ func dialCloseTestClient(t *testing.T, addr string) *Client {
 }
 
 // closeTestBatch 构造一个小 batch。
-func closeTestBatch(body string) *core.SignalBatch {
-	return &core.SignalBatch{Signals: []*core.SignalRecord{{
-		SignalType: core.SignalTypeLog,
-		TimeUnixNs: time.Now().UnixNano(),
-		Body:       body,
+func closeTestBatch(body string) *logspb.LogsData {
+	return &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{{
+			TimeUnixNano:   uint64(time.Now().UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			SeverityText:   "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
+				StringValue: body}},
+		}}}},
 	}}}
 }
 
@@ -227,7 +234,7 @@ func TestClose_FlushThenCloseIsLossless(t *testing.T) {
 		c.SetResultHandler(results.handler)
 
 		for j := range batches {
-			if _, err := c.SendBatch(context.Background(), closeTestBatch("flush-then-close")); err != nil {
+			if _, err := c.SendOTLP(context.Background(), closeTestBatch("flush-then-close")); err != nil {
 				t.Fatalf("iteration %d, batch %d: SendBatch: %v", i, j, err)
 			}
 		}
@@ -261,7 +268,7 @@ func TestClose_DurableInFlightDeliversFinalResults(t *testing.T) {
 		c.SetResultHandler(results.handler)
 
 		for j := range batches {
-			if _, err := c.SendBatch(context.Background(), closeTestBatch("durable-inflight")); err != nil {
+			if _, err := c.SendOTLP(context.Background(), closeTestBatch("durable-inflight")); err != nil {
 				t.Fatalf("iteration %d, batch %d: SendBatch: %v", i, j, err)
 			}
 		}
@@ -296,7 +303,7 @@ func TestClose_ServerShutdownDeliversFinalResults(t *testing.T) {
 		c.SetResultHandler(results.handler)
 
 		for j := range batches {
-			if _, err := c.SendBatch(context.Background(), closeTestBatch("server-shutdown")); err != nil {
+			if _, err := c.SendOTLP(context.Background(), closeTestBatch("server-shutdown")); err != nil {
 				t.Fatalf("iteration %d, batch %d: SendBatch: %v", i, j, err)
 			}
 		}

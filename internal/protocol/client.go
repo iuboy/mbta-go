@@ -52,7 +52,6 @@ type CoreClient struct {
 	ledger  atomic.Pointer[core.CreditLedger]
 	keys    atomic.Pointer[core.SessionKeys]
 	negCaps atomic.Value                       // []string
-	codec   atomic.Value                       // corepb.Codec
 	limits  atomic.Value                       // *corepb.Limits
 	ackMode atomic.Value                       // corepb.AckMode（drain 终态判定：durable 模式下 accepted 为中间态）
 	zdict   atomic.Pointer[core.ZstdDictCodec] // zstd_dict：连接持有的字典 codec（DICT 帧后非 nil）
@@ -215,7 +214,6 @@ func (c *CoreClient) Handshake(ctx context.Context) error {
 		c.keys.Store(keys)
 		c.sessionID.Store(ack.GetSessionId())
 		c.negCaps.Store(ack.GetSelectedCapabilities())
-		c.codec.Store(core.CodecFor(ack.GetSelectedCapabilities()))
 		c.limits.Store(ack.GetLimits())
 		c.ackMode.Store(ack.GetAckMode())
 		c.ledger.Store(core.NewCreditLedger(
@@ -232,7 +230,7 @@ func (c *CoreClient) Handshake(ctx context.Context) error {
 			am.MarkAuthed()
 		}
 		slog.Info("handshake completed", "agent", core.SanitizeForLog(c.agentID),
-			"session", string(ack.GetSessionId()), "epoch", ack.GetEpoch(),
+			"session", sessionLog(ack.GetSessionId()), "epoch", ack.GetEpoch(),
 			"ack_mode", ack.GetAckMode().String())
 		return nil
 	default:
@@ -334,34 +332,6 @@ func (c *CoreClient) sealAndAllocate(frameType uint8, build func(seq uint64) *co
 	return envPayload, seq, nil
 }
 
-// encodeAndSeal 在 sendMu 临界区内完成旧模型发送：状态/过期检查 → SignalBatch
-// 编码 → 尺寸本地预检 → seq 分配 → Batch 编码（correlation 随选项接线，P1-4）
-// → 压缩启发 → Envelope 封装（dual_integrity 协商启用时附外层 mac）。
-// credit 消耗由可靠路径调用方在同一临界区续做。
-func (c *CoreClient) encodeAndSeal(sb *core.SignalBatch, sc *core.SendConfig, frameType uint8) ([]byte, uint64, error) {
-	if err := c.sendPrecheck(); err != nil {
-		return nil, 0, err
-	}
-	codec := corepb.Codec_CODEC_PROTO
-	if v, ok := c.codec.Load().(corepb.Codec); ok {
-		codec = v
-	}
-	batchWire, err := core.MarshalSignalBatchCodec(codec, sb)
-	if err != nil {
-		return nil, 0, core.WrapError(core.ErrCodeBatch, "marshal signal batch", err)
-	}
-	if err := c.checkBatchSize(len(batchWire)); err != nil {
-		return nil, 0, err
-	}
-	return c.sealAndAllocate(frameType, func(seq uint64) *core.Batch {
-		batch := &core.Batch{Seq: seq, Correlation: sc.Correlation, EventsCount: uint32(len(sb.Signals)), Payload: batchWire}
-		if sc.TraceContext != nil {
-			batch.Trace = sc.TraceContext
-		}
-		return batch
-	})
-}
-
 // encodeAndSealOTLP 在 sendMu 临界区内完成 OTLP 直通发送（与 encodeAndSeal 同一
 // 前置与封装序列；payload 为 OTLP Data 消息的 protobuf 编码）。
 func (c *CoreClient) encodeAndSealOTLP(kind core.SignalKind, signalCount uint32, devVersion uint32, payload []byte, sc *core.SendConfig, frameType uint8) ([]byte, uint64, error) {
@@ -440,63 +410,49 @@ func (c *CoreClient) SendOTLP(ctx context.Context, msg proto.Message, opts ...co
 	return seq, nil
 }
 
-// SendBatch 发送一个 SignalBatch（可靠路径），返回分配的 seq。
-func (c *CoreClient) SendBatch(ctx context.Context, sb *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	if sb == nil {
-		return 0, core.NewError(core.ErrCodeBatch, "batch must not be nil")
-	}
-	sc := core.ApplySendOptions(opts)
-
-	c.sendMu.Lock()
-	envPayload, seq, err := c.encodeAndSeal(sb, &sc, core.TypeBatch)
-	if err != nil {
-		c.sendMu.Unlock()
-		return 0, err
-	}
-	// credit 消耗与 seq 分配同一临界区（Peek 序号语义的 r3 等价物）。
-	ledger := c.ledger.Load()
-	if ledger == nil {
-		c.sendMu.Unlock()
-		return 0, core.NewError(core.ErrCodeSession, "handshake incomplete")
-	}
-	if cerr := ledger.Consume(seq, int64(len(envPayload)), sc.Correlation, time.Now().Add(c.cfg.AckTimeout)); cerr != nil {
-		c.sendMu.Unlock()
-		return 0, cerr
-	}
-	c.sendMu.Unlock()
-
-	if werr := c.transport().WriteFrame(ctx, core.TypeBatch, envPayload); werr != nil {
-		// 写失败 Rollback：服务端从未收到该帧、不会为此返还 CREDIT——
-		// 不补偿即单向泄漏（镜像缺陷曾在服务端 sem-full 路径存在）。
-		ledger.Rollback(seq)
-		return 0, core.WrapError(core.ErrCodeBatch, "write batch", werr)
-	}
-	c.metrics.BatchesSent().Inc()
-	return seq, nil
-}
-
-// SendDatagram 以不可靠通道发送一个 SignalBatch（at-most-once），返回分配的 seq。
+// SendDatagramOTLP 以不可靠通道发送一个 OTLP Data 消息（at-most-once），返回
+// 分配的 seq。
 //
 // 前置：协商含 datagram 能力且传输实际提供不可靠通道（QUIC DATAGRAM，两侧
-// 启用扩展）。二者任一不满足即降级走可靠 SendBatch 路径（消耗 credit、有
-// RESULT 反馈，语义与直接调用 SendBatch 完全一致）。
+// 启用扩展）。二者任一不满足即降级走可靠 SendOTLP 路径（消耗 credit、有
+// RESULT 反馈，语义与直接调用 SendOTLP 完全一致）。
 //
 // DGRAM 豁免 credit（不 Consume 账本，只分配 seq——与 BATCH 共享单一计数器，
 // 跨通道 nonce 复用在构造上不可表达）；Envelope AD 绑定 TypeDgram，服务端
 // processDatagram 以同一帧类型开启。服务端对一切失败静默丢弃（at-most-once）；
 // 本侧发送失败（如超出 QUIC DATAGRAM 尺寸上限）原样返回错误由调用方决策。
-func (c *CoreClient) SendDatagram(ctx context.Context, sb *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
-	if sb == nil {
-		return 0, core.NewError(core.ErrCodeBatch, "batch must not be nil")
+func (c *CoreClient) SendDatagramOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	if msg == nil || !msg.ProtoReflect().IsValid() {
+		return 0, core.NewError(core.ErrCodeBatch, "otlp message must not be nil")
+	}
+	kind, ok := core.KindOf(msg)
+	if !ok {
+		return 0, core.NewError(core.ErrCodeBatch, "message is not an OTLP Data type this protocol can carry")
+	}
+	if kind == core.SignalKindProfiles && !slices.Contains(c.SelectedCapabilities(), core.CapProfiles) {
+		return 0, core.NewError(core.ErrCodeBatch, "profiles capability not negotiated")
 	}
 	dt, ok := c.transport().(ClientDatagramTransport)
 	if !ok || !dt.SupportsDatagram() || !slices.Contains(c.SelectedCapabilities(), core.CapDatagram) {
-		return c.SendBatch(ctx, sb, opts...) // 降级：可靠路径
+		return c.SendOTLP(ctx, msg, opts...) // 降级：可靠路径
 	}
 	sc := core.ApplySendOptions(opts)
 
+	payload, err := proto.Marshal(msg)
+	if err != nil {
+		return 0, core.WrapError(core.ErrCodeBatch, "marshal otlp message", err)
+	}
+	count, err := core.CountOtlpRecords(kind, msg)
+	if err != nil {
+		return 0, err
+	}
+	devVersion := uint32(0)
+	if kind == core.SignalKindProfiles {
+		devVersion = core.CurrentProfilesDevVersion
+	}
+
 	c.sendMu.Lock()
-	envPayload, seq, err := c.encodeAndSeal(sb, &sc, core.TypeDgram)
+	envPayload, seq, err := c.encodeAndSealOTLP(kind, uint32(count), devVersion, payload, &sc, core.TypeDgram)
 	c.sendMu.Unlock()
 	if err != nil {
 		return 0, err

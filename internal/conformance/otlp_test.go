@@ -92,10 +92,6 @@ func TestOTLP_PassthroughRoundTrip(t *testing.T) {
 	if ev.Meta.Correlation != "ord-otlp-1" {
 		t.Errorf("Meta.Correlation = %q, want %q（correlation 直通断裂，审查 P1-4）", ev.Meta.Correlation, "ord-otlp-1")
 	}
-	if ev.Decoded != nil {
-		t.Error("passthrough event must not carry a decoded SignalBatch")
-	}
-
 	// RESULT accepted + correlation 回显。
 	accepted := corepb.ResultLevel_RESULT_LEVEL_ACCEPTED.String()
 	if !results.waitFor(5*time.Second, func() bool { return results.lastLevel(seq) == accepted }) {

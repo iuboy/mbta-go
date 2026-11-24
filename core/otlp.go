@@ -51,9 +51,10 @@ const (
 	// DefaultMaxOtlpRecords 是单个直通 Batch 的记录/数据点/Span/Profile 总数上限
 	// （与旧模型 maxBatchEvents 同值——上限对齐由 conformance 对齐测试钉住）。
 	DefaultMaxOtlpRecords = 10000
-	// DefaultMaxOtlpAttrsPerRecord 是单条记录的属性条数上限（与旧模型
-	// MaxSignalAttrs 同值）。
+	// DefaultMaxOtlpAttrsPerRecord 是单条记录的属性条数上限。
 	DefaultMaxOtlpAttrsPerRecord = 128
+	// MaxOtlpAttrKeyLen 是属性 key 的最大字节长度（日志/metrics label 注入面防线）。
+	MaxOtlpAttrKeyLen = 256
 	// otlpRecursionLimit 是 OTLP 消息解码的嵌套深度上限（合法结构深度 ~6；
 	// protobuf-go 默认 10000 过宽，收紧到与 CBOR 解码同一量级）。
 	otlpRecursionLimit = 64
@@ -332,8 +333,8 @@ func checkAttrKeys(attrs []*commonpb.KeyValue, attrLimit int) error {
 		return NewError(ErrCodeBatchInvalid, fmt.Sprintf("record attributes exceed max %d (got %d)", attrLimit, len(attrs)))
 	}
 	for _, kv := range attrs {
-		if len(kv.GetKey()) > MaxSignalAttrKeyLen {
-			return NewError(ErrCodeBatchInvalid, fmt.Sprintf("attribute key exceeds max length %d", MaxSignalAttrKeyLen))
+		if len(kv.GetKey()) > MaxOtlpAttrKeyLen {
+			return NewError(ErrCodeBatchInvalid, fmt.Sprintf("attribute key exceeds max length %d", MaxOtlpAttrKeyLen))
 		}
 		if hasStrictControlChars(kv.GetKey()) {
 			return NewError(ErrCodeBatchInvalid, "attribute key contains control characters")

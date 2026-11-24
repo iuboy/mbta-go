@@ -162,3 +162,52 @@ func TestCommand_AgentRejectedAckError(t *testing.T) {
 
 // ACK 超时路径（ErrCommandTimeout）由 internal/protocol/command_registry_test.go
 // 以注入 timeouts 窗口覆盖（50ms 收敛），此处不重复拉长套件时长。
+
+// TestCommand_IssuedAtStamp 验证签发盖章（P1-5 降级防线的发送侧配套）：agent
+// 对 issued_at 有时效校验，registry 必须在发送点为未设置 issued_at 的命令填充
+// 当前时刻——否则零值在 agent 时钟下是 56 年前的陈旧命令，必然被拒。
+func TestCommand_IssuedAtStamp(t *testing.T) {
+	reg := protocol.NewCommandRegistry()
+	env := startCmdEnv(t, reg, cmdCaps)
+	confirmCmdSession(t, env)
+
+	type res struct {
+		ack *corepb.ControlCommandAck
+		err error
+	}
+	ch := make(chan res, 1)
+	go func() {
+		// 未设置 IssuedAtUnix（调用方零值）——registry 负责盖章。
+		ack, err := reg.SendCommand(context.Background(), env.cfg.agentID,
+			&corepb.ControlCommand{CommandId: "cmd-stamp"})
+		ch <- res{ack, err}
+	}()
+
+	f := AwaitFrame(t, env.tr.Sent, core.TypeCommand, 5*time.Second)
+	var sentCmd corepb.ControlCommand
+	if err := core.Decode(f.Payload, &sentCmd); err != nil {
+		t.Fatalf("decode command: %v", err)
+	}
+	age := time.Since(time.Unix(sentCmd.GetIssuedAtUnix(), 0))
+	if age < 0 || age > time.Minute {
+		t.Fatalf("stamped issued_at age = %v, want ~0（未盖章则 agent 必判过期）", age)
+	}
+
+	// 模拟 agent 回 ACK 完成往返（避免 SendCommand 挂到 ACK 超时）。
+	ackPayload, err := core.Encode(&corepb.ControlCommandAck{
+		CommandId: "cmd-stamp", Code: corepb.CommandAckCode_COMMAND_ACK_CODE_APPLIED,
+	})
+	if err != nil {
+		t.Fatalf("encode ack: %v", err)
+	}
+	env.tr.ControlIn <- MakeFrame(core.TypeCommandAck, ackPayload)
+
+	select {
+	case r := <-ch:
+		if r.err != nil {
+			t.Fatalf("SendCommand: %v", r.err)
+		}
+	case <-time.After(5 * time.Second):
+		t.Fatal("timeout waiting for SendCommand return")
+	}
+}

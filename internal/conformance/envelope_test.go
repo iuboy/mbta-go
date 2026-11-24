@@ -35,7 +35,7 @@ func TestEnvelope_SealOpen_Roundtrip_AllCompressions(t *testing.T) {
 	}
 	keys := testKeys(t, corepb.Profile_PROFILE_INTL)
 	sid := []byte("session-envelope")
-	plain := makeSignalBatch(t, 64, "payload-with-redundancy-"+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+	plain := makeOTLPPayload(t, 64, "payload-with-redundancy-"+"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
 
 	for _, comp := range comps {
 		wire, err := core.SealEnvelope(core.SealParams{

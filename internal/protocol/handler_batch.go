@@ -11,7 +11,6 @@ package protocol
 
 import (
 	"context"
-	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
@@ -108,7 +107,6 @@ func (h *CoreHandler) releaseStuck(ctx context.Context, code uint32, age time.Du
 //     消息的原始 protobuf 字节（Raw 供给可逐字节转发，未知字段保留）。
 type decodedBatch struct {
 	batch     *core.Batch
-	sb        *core.SignalBatch
 	otlp      proto.Message
 	batchWire []byte
 	payload   []byte
@@ -118,11 +116,9 @@ type decodedBatch struct {
 // 手抄漂移）。返回 nil + 错误码 0=通过；否则调用方按各自语义处置
 // （BATCH=Settle(REJECTED)，DGRAM=静默丢）。
 //
-// SignalBatch 解码与 sb.Validate() 在此接线（P1-2 审查裁决）：signal_type 闭合
-// 枚举、属性条数/字段长度/控制字符、trace 上下文全部在协议入口拦截——不可信
-// 数据不再直达 sink；实际解码条数上限（非客户端自报 events_count）在此收紧。
-// OTLP 直通路径的等价拦截在 core.DecodePayload（结构限流 + signal_count 交叉
-// 核对 + 属性 key 校验）。
+// OTLP 直通解码与结构限流在此接线（P1-2 审查裁决）：encoding/kind fail-closed、
+// 嵌套深度、实际记录条数（非客户端自报 signal_count）、属性 key 长度/控制字符
+// 全部在协议入口经 core.DecodePayload 拦截——不可信数据不再直达 sink。
 func (h *CoreHandler) decodeAndValidate(env *core.Envelope, frameType uint8) (*decodedBatch, uint32) {
 	keys := h.keys.Load()
 	if keys == nil {
@@ -159,62 +155,22 @@ func (h *CoreHandler) decodeAndValidate(env *core.Envelope, frameType uint8) (*d
 	}
 
 	d := &decodedBatch{batch: &batch, batchWire: batchWire}
-	switch batch.GetEncoding() {
-	case 0: // 旧模型（批次 1 共存期缺省）
-		if err := validateLegacyBatchFields(&batch); err != nil {
-			return nil, core.CodeBatchInvalid
-		}
-		sb, err := h.decodeSignalBatch(batch.GetPayload())
-		if err != nil {
-			return nil, core.CodeBatchInvalid
-		}
-		if err := validateLegacyDecoded(&batch, sb); err != nil {
-			return nil, core.CodeBatchInvalid
-		}
-		d.sb = sb
-		return d, 0
-	case core.PayloadEncodingOTLPProtobuf: // OTLP 直通
-		if batch.GetKind() == core.SignalKindProfiles && !h.negotiatedProfileCap() {
-			// profiles 能力未协商：直通该 kind = 对端越权（与未协商收 DICT 同面）。
-			return nil, core.CodeBatchInvalid
-		}
-		m, err := core.DecodePayload(batch.GetKind(), batch.GetEncoding(),
-			batch.GetSignalCount(), batch.GetProfilesDevVersion(), batch.GetPayload(), core.PayloadLimits{})
-		if err != nil {
-			return nil, core.CodeBatchInvalid
-		}
-		d.otlp = m
-		d.payload = batch.GetPayload()
-		return d, 0
-	default:
+	if batch.GetEncoding() != core.PayloadEncodingOTLPProtobuf {
+		// 零值/未注册值一律拒绝（批次 2 删除旧模型后 encoding 无缺省语义）。
 		return nil, core.CodeBatchInvalid
 	}
-}
-
-// validateLegacyBatchFields 校验旧模型 Batch 的直通字段置零约定与 events 上限。
-func validateLegacyBatchFields(batch *core.Batch) error {
-	if batch.GetKind() != 0 || batch.GetSignalCount() != 0 || batch.GetProfilesDevVersion() != 0 {
-		// 直通字段与零 encoding 并发是编码违约（对端拼装错误或故意混淆）。
-		return core.NewError(core.ErrCodeBatchInvalid, "passthrough fields set on legacy batch")
+	if batch.GetKind() == core.SignalKindProfiles && !h.negotiatedProfileCap() {
+		// profiles 能力未协商：直通该 kind = 对端越权（与未协商收 DICT 同面）。
+		return nil, core.CodeBatchInvalid
 	}
-	if int(batch.GetEventsCount()) > maxBatchEvents {
-		return core.NewError(core.ErrCodeBatchInvalid, fmt.Sprintf("events_count exceeds max %d", maxBatchEvents))
+	m, err := core.DecodePayload(batch.GetKind(), batch.GetEncoding(),
+		batch.GetSignalCount(), batch.GetProfilesDevVersion(), batch.GetPayload(), core.PayloadLimits{})
+	if err != nil {
+		return nil, core.CodeBatchInvalid
 	}
-	return nil
-}
-
-// validateLegacyDecoded 校验解码后的 SignalBatch（条数上限 + 内容校验 + trace）。
-func validateLegacyDecoded(batch *core.Batch, sb *core.SignalBatch) error {
-	if len(sb.Signals) > maxBatchEvents {
-		return core.NewError(core.ErrCodeBatchInvalid, fmt.Sprintf("decoded signals exceed max %d", maxBatchEvents))
-	}
-	if err := sb.Validate(); err != nil {
-		return err
-	}
-	if tc := batch.GetTrace(); tc != nil {
-		return core.ValidateBatchTraceContext(tc)
-	}
-	return nil
+	d.otlp = m
+	d.payload = batch.GetPayload()
+	return d, 0
 }
 
 // negotiatedProfileCap 报告 profiles 能力是否在本连接协商选中（kind=PROFILES 门禁）。
@@ -497,9 +453,7 @@ func (h *CoreHandler) makeEvent(d *decodedBatch) core.BatchEvent {
 		Meta: core.BatchMeta{
 			Seq:                batch.GetSeq(),
 			Correlation:        batch.GetCorrelation(),
-			EventsCount:        int(batch.GetEventsCount()),
 			ReceivedAt:         time.Now(),
-			Trace:              batch.GetTrace(),
 			Kind:               batch.GetKind(),
 			Encoding:           batch.GetEncoding(),
 			ProfilesDevVersion: batch.GetProfilesDevVersion(),
@@ -520,13 +474,8 @@ func (h *CoreHandler) makeEvent(d *decodedBatch) core.BatchEvent {
 		ev.Raw = d.payload
 		return ev
 	}
-	// 旧模型
-	ev.Meta.SignalCount = len(d.sb.Signals)
-	if h.config.SinkOpts.Raw {
-		ev.Raw = d.batchWire
-	} else {
-		ev.Decoded = d.sb
-	}
+	ev.Meta.SignalCount = signalCountOf(d.otlp)
+	ev.Raw = d.payload
 	return ev
 }
 
@@ -536,15 +485,6 @@ func signalCountOf(m proto.Message) int {
 	kind, _ := core.KindOf(m)
 	n, _ := core.CountOtlpRecords(kind, m)
 	return n
-}
-
-// decodeSignalBatch 按协商 codec 解码 SignalBatch。
-func (h *CoreHandler) decodeSignalBatch(raw []byte) (*core.SignalBatch, error) {
-	codec := corepb.Codec_CODEC_PROTO
-	if c, ok := h.codec.Load().(corepb.Codec); ok {
-		codec = c
-	}
-	return core.UnmarshalSignalBatchCodec(codec, raw)
 }
 
 // callHandler 调用 sink handler（panic 防护：合成 released 走 grant）。

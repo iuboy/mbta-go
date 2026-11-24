@@ -1,7 +1,6 @@
 package core
 
 import (
-	"encoding/hex"
 	"fmt"
 	"net"
 	"strconv"
@@ -9,15 +8,10 @@ import (
 	"unicode/utf8"
 )
 
-// MaxSignalFieldLen 是 SignalRecord 单个字符串字段的最大字节长度。取值保守
-// （远小于 max_batch_bytes 默认 8MB），用于在协议入口拒绝异常长输入，兼顾日志注入
-// 防护与内存放大抑制。
+// MaxSignalFieldLen 是网络来源字符串进入日志前的截断上限（[SanitizeForLog] 使用，
+// 名称沿用旧 SignalBatch 字符串字段界）。取值保守（远小于 max_batch_bytes 默认
+// 8MB），兼顾日志注入防护与内存放大抑制。
 const MaxSignalFieldLen = 4096
-
-// MaxTraceStateFieldLen 是 W3C tracestate 单个 key/value 的最大字符数（W3C Trace
-// Context 规范）。tracestate 成员用于跨服务传播 trace 厂商信息，长度必须严格符合
-// 规范以保证互操作；误用 MaxSignalFieldLen(4096) 校验会远超规范上限。
-const MaxTraceStateFieldLen = 256
 
 // MaxAgentIDLen 是 agent_id 字段的最大字节长度。agent_id 作为 metrics label 来源、
 // sink 调用参数、命令寻址目标及日志标识，须严格限制长度以防 DoS 与日志注入。
@@ -31,7 +25,7 @@ const MaxBatchCorrelationLen = 4096
 
 // validateAgentID 校验 agent_id：非空、长度上限、不含控制字符（含 \t \n \r）。
 // agent_id 是客户端自报的服务/实例标识符，若含换行等控制字符可被用于日志注入攻击
-// （syslog/ELK 行伪造），因此使用 hasStrictControlChars 而非 hasControlChars。
+// （syslog/ELK 行伪造），因此使用严格的控制字符校验（含 \t \n \r）。
 func validateAgentID(agentID string) error {
 	if len(agentID) == 0 {
 		return NewError(ErrCodeBatchInvalid, "agent_id must not be empty")
@@ -45,18 +39,6 @@ func validateAgentID(agentID string) error {
 	return nil
 }
 
-// hasControlChars 报告 s 是否含非法控制字符。允许 \t \n \r 三种常见空白
-// （status_message 等字段可能合法地含多行文本）。对于 agent_id、key 等标识符字段
-// 应使用 hasStrictControlChars 拒绝全部控制字符（含 \t \n \r）。
-func hasControlChars(s string) bool {
-	for _, r := range s {
-		if (r < 0x20 && r != '\t' && r != '\n' && r != '\r') || r == 0x7f {
-			return true
-		}
-	}
-	return false
-}
-
 // hasStrictControlChars 报告 s 是否含任何控制字符（含 \t \n \r 和 DEL）。
 // 用于 agent_id、attribute key、metric field key 等标识符——这些字段会出现在
 // 日志/metrics label 中，含换行符可构造日志注入攻击。
@@ -67,133 +49,6 @@ func hasStrictControlChars(s string) bool {
 		}
 	}
 	return false
-}
-
-// validateTextField 校验单个字符串字段的长度与控制字符。仅对非空字段调用；
-// 返回的 error 已包含字段名，便于定位。
-func validateTextField(name, val string) error {
-	if len(val) > MaxSignalFieldLen {
-		return NewError(ErrCodeBatchInvalid, fmt.Sprintf("%s exceeds maximum length %d", name, MaxSignalFieldLen))
-	}
-	if hasControlChars(val) {
-		return NewError(ErrCodeBatchInvalid, name+" contains control characters")
-	}
-	return nil
-}
-
-// validateHexID 校验 trace/span ID 字段的 W3C/OTel 格式约束（规范 §11.3 校验规则）：
-// 非空时必须是指定长度的小写 hex，且全零值非法。空值合法（表示该 signal 不参与
-// trace 关联）。wantBytes 是期望的字节数（trace_id=16，span_id=8）。
-//
-// 这是支撑 signal_type="span" 无损映射 OTLP Traces Span 的正确性保证：OTel 的
-// TraceIDFromHex/SpanIDFromHex 拒绝非 hex、错误长度、全零值，若上游传入 UUID
-// （带连字符）或其他编码，下游 Jaeger/Tempo 无法重建 trace 树。
-func validateHexID(name, val string, wantBytes int) error {
-	if val == "" {
-		return nil // 空 = 不参与 trace 关联，合法
-	}
-	wantHexLen := wantBytes * 2
-	if len(val) != wantHexLen {
-		return NewError(ErrCodeBatchInvalid, fmt.Sprintf("%s must be %d lowercase hex chars (%d bytes), got len %d",
-			name, wantHexLen, wantBytes, len(val)))
-	}
-	// 必须是小写 hex（解码同时校验字符集；hex.DecodeString 接受大小写，但 W3C
-	// 规定小写，这里对大写显式拒绝以保证互操作一致）。
-	for _, r := range val {
-		isLowerHex := (r >= '0' && r <= '9') || (r >= 'a' && r <= 'f')
-		if !isLowerHex {
-			return NewError(ErrCodeBatchInvalid, fmt.Sprintf("%s must be lowercase hex, contains invalid char %q", name, r))
-		}
-	}
-	decoded := make([]byte, wantBytes)
-	if _, err := hex.Decode(decoded, []byte(val)); err != nil {
-		return NewError(ErrCodeBatchInvalid, fmt.Sprintf("%s is not valid hex: %v", name, err))
-	}
-	// 全零值非法（对齐 OTel）。
-	allZero := true
-	for _, b := range decoded {
-		if b != 0 {
-			allZero = false
-			break
-		}
-	}
-	if allZero {
-		return NewError(ErrCodeBatchInvalid, name+" must not be all zeros")
-	}
-	return nil
-}
-
-// validateTraceStateEntryField 校验单个 tracestate key/value 字段：长度上限遵循
-// W3C Trace Context 规范（MaxTraceStateFieldLen=256），且不含控制字符。
-func validateTraceStateEntryField(name, val string) error {
-	if len(val) > MaxTraceStateFieldLen {
-		return NewError(ErrCodeBatchInvalid, fmt.Sprintf("%s exceeds maximum length %d", name, MaxTraceStateFieldLen))
-	}
-	if hasControlChars(val) {
-		return NewError(ErrCodeBatchInvalid, name+" contains control characters")
-	}
-	return nil
-}
-
-// validateTraceState 校验 W3C tracestate 成员（W3C Trace Context 规范）。
-// tracestate 最多 32 个成员，每个 key/value 不超 256 字符（W3C 规范上限）且不含
-// 控制字符。多余成员不静默截断——返回错误让调用方显式收敛，避免无声丢语义。
-func validateTraceState(entries []*TraceStateEntry) error {
-	if len(entries) > 32 {
-		return NewError(ErrCodeBatchInvalid, fmt.Sprintf("trace_state exceeds 32 entries (got %d)", len(entries)))
-	}
-	for i, e := range entries {
-		if e == nil || e.Key == "" {
-			return NewError(ErrCodeBatchInvalid, fmt.Sprintf("trace_state[%d]: empty key", i))
-		}
-		if err := validateTraceStateEntryField(fmt.Sprintf("trace_state[%d].key", i), e.Key); err != nil {
-			return err
-		}
-		if err := validateTraceStateEntryField(fmt.Sprintf("trace_state[%d].value", i), e.Value); err != nil {
-			return err
-		}
-	}
-	return nil
-}
-
-// ValidateBatchTraceContext 校验 batch 级 W3C trace 上下文（capability
-// trace_context）。客户端发送前置与服务端解码后共用。
-//
-// 与 validateSignalTraceContext 的关键区别：batch 级 TraceContext 一旦显式提供，
-// trace_id/span_id 必须非空——它是整批共享的继承点，没有「空=不参与」的退化语义
-// （不参与则不应携带 TraceContext）。parent_span_id 仍可选。
-func ValidateBatchTraceContext(tc *TraceContext) error {
-	if tc == nil {
-		return nil
-	}
-	const (
-		fieldTCID     = "trace_context.trace_id"
-		fieldTCSpan   = "trace_context.span_id"
-		fieldTCParent = "trace_context.parent_span_id"
-	)
-	if tc.TraceId == "" {
-		return NewError(ErrCodeBatchInvalid, fieldTCID+" must not be empty")
-	}
-	if tc.SpanId == "" {
-		return NewError(ErrCodeBatchInvalid, fieldTCSpan+" must not be empty")
-	}
-	if err := validateHexID(fieldTCID, tc.TraceId, 16); err != nil {
-		return err
-	}
-	if err := validateHexID(fieldTCSpan, tc.SpanId, 8); err != nil {
-		return err
-	}
-	if err := validateHexID(fieldTCParent, tc.ParentSpanId, 8); err != nil {
-		return err
-	}
-	// trace-flags 是 W3C traceparent 的 1 字节字段（仅低 8 位有效）。
-	if tc.TraceFlags > 0xff {
-		return NewError(ErrCodeBatchInvalid, fmt.Sprintf("trace_context.trace_flags exceeds 8-bit W3C range (0x%x)", tc.TraceFlags))
-	}
-	if err := validateTraceState(tc.TraceState); err != nil {
-		return err
-	}
-	return nil
 }
 
 // ValidateHostPort 校验 host:port 格式的网络地址（v1 UDP / ntls TCP 共用）。

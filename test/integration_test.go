@@ -13,10 +13,14 @@ import (
 	"crypto/rand"
 	"encoding/hex"
 	"fmt"
+	"strings"
 	"sync"
 	"sync/atomic"
 	"testing"
 	"time"
+
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 
 	mbtago "github.com/iuboy/mbta-go"
 	"github.com/iuboy/mbta-go/core"
@@ -213,17 +217,20 @@ func newV1Client(t *testing.T, addr, agentID, token string) *mbtago.Client {
 }
 
 // smallBatch 构造一个含 n 个 signal 的小 batch（body 为合法 UTF-8 的 hex 串）。
-func smallBatch(n int, bodySize int) *core.SignalBatch {
-	signals := make([]*core.SignalRecord, n)
-	for i := range signals {
-		signals[i] = &core.SignalRecord{
-			SignalType:     core.SignalTypeLog,
-			TimeUnixNs:     time.Now().UnixNano(),
-			SeverityNumber: 9,
-			Body:           randHex(bodySize / 2), // hex 保证合法 UTF-8（ASCII 子集）
+func smallBatch(n int, bodySize int) *logspb.LogsData {
+	recs := make([]*logspb.LogRecord, n)
+	body := strings.Repeat("x", bodySize)
+	for i := range recs {
+		recs[i] = &logspb.LogRecord{
+			TimeUnixNano:   uint64(time.Now().UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			SeverityText:   "INFO",
+			Body:           &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: body}},
 		}
 	}
-	return &core.SignalBatch{Signals: signals}
+	return &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}},
+	}}}
 }
 
 // --- 集成测试 ---
@@ -245,9 +252,9 @@ func TestIntegration_V1_Quic_AcceptedResult(t *testing.T) {
 	}
 	defer client.Close()
 
-	seq, err := client.SendBatch(context.Background(), smallBatch(1, 64))
+	seq, err := client.SendLogs(context.Background(), smallBatch(1, 64))
 	if err != nil {
-		t.Fatalf("SendBatch: %v", err)
+		t.Fatalf("SendLogs: %v", err)
 	}
 	if seq != 1 {
 		t.Errorf("first batch seq = %d, want 1（连接级计数器从 1 起）", seq)
@@ -289,9 +296,9 @@ func TestIntegration_V1_DurableResult(t *testing.T) {
 	}
 	defer client.Close()
 
-	seq, err := client.SendBatch(context.Background(), smallBatch(1, 32))
+	seq, err := client.SendLogs(context.Background(), smallBatch(1, 32))
 	if err != nil {
-		t.Fatalf("SendBatch: %v", err)
+		t.Fatalf("SendLogs: %v", err)
 	}
 	// 两段确认：先 accepted（中间态），done 后 durable（终态）。
 	results.waitLevel(t, seq, corepb.ResultLevel_RESULT_LEVEL_DURABLE.String(), 5*time.Second)
@@ -340,9 +347,9 @@ func TestIntegration_NTLS_TLCP_GM(t *testing.T) {
 	}
 	defer client.Close()
 
-	seq, err := client.SendBatch(context.Background(), smallBatch(2, 32))
+	seq, err := client.SendLogs(context.Background(), smallBatch(2, 32))
 	if err != nil {
-		t.Fatalf("SendBatch: %v", err)
+		t.Fatalf("SendLogs: %v", err)
 	}
 	results.waitLevel(t, seq, corepb.ResultLevel_RESULT_LEVEL_ACCEPTED.String(), 5*time.Second)
 	if !sink.waitCount(1, 5*time.Second) {
@@ -429,9 +436,9 @@ func TestIntegration_NTLS_MTLS_AcceptsCertedClient(t *testing.T) {
 	}
 	defer client.Close()
 
-	seq, err := client.SendBatch(context.Background(), smallBatch(2, 32))
+	seq, err := client.SendLogs(context.Background(), smallBatch(2, 32))
 	if err != nil {
-		t.Fatalf("SendBatch: %v", err)
+		t.Fatalf("SendLogs: %v", err)
 	}
 	results.waitLevel(t, seq, corepb.ResultLevel_RESULT_LEVEL_ACCEPTED.String(), 5*time.Second)
 	if !sink.waitCount(1, 5*time.Second) {
@@ -483,7 +490,7 @@ func TestIntegration_Concurrent_MultiClient(t *testing.T) {
 		go func(idx int, cl *mbtago.Client) {
 			defer wg.Done()
 			for j := 1; j <= nBatches; j++ {
-				seq, err := cl.SendBatch(context.Background(), smallBatch(1, 32))
+				seq, err := cl.SendLogs(context.Background(), smallBatch(1, 32))
 				if err != nil {
 					t.Errorf("client %d batch %d: %v", idx, j, err)
 					return
@@ -528,8 +535,8 @@ func TestIntegration_MaxConcurrentConns_Backpressure(t *testing.T) {
 	}
 	defer c2.Close()
 	for _, c := range []*mbtago.Client{c1, c2} {
-		if _, err := c.SendBatch(context.Background(), smallBatch(1, 16)); err != nil {
-			t.Fatalf("SendBatch: %v", err)
+		if _, err := c.SendLogs(context.Background(), smallBatch(1, 16)); err != nil {
+			t.Fatalf("SendLogs: %v", err)
 		}
 	}
 	if !sink.waitCount(2, 5*time.Second) {
@@ -564,7 +571,7 @@ func TestIntegration_MaxConcurrentConns_Backpressure(t *testing.T) {
 		t.Fatal("replacement client could not connect after slot release")
 	}
 	defer c4.Close()
-	if _, err := c4.SendBatch(context.Background(), smallBatch(1, 16)); err != nil {
+	if _, err := c4.SendLogs(context.Background(), smallBatch(1, 16)); err != nil {
 		t.Fatalf("SendBatch after backpressure release: %v", err)
 	}
 	if !sink.waitCount(3, 5*time.Second) {

@@ -1,4 +1,4 @@
-// Package main 演示一个最小的 MBTA 客户端：连接服务端并发送一批信号事件。
+// Package main 演示一个最小的 MBTA 客户端：连接服务端并发送一批 OTLP 日志。
 package main
 
 import (
@@ -9,8 +9,10 @@ import (
 	"syscall"
 	"time"
 
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+
 	mbtago "github.com/iuboy/mbta-go"
-	"github.com/iuboy/mbta-go/core"
 	v1 "github.com/iuboy/mbta-go/v1"
 )
 
@@ -36,7 +38,7 @@ func main() {
 	}
 	defer client.Close()
 
-	// 注册 RESULT 回调：seq 与 SendBatch 返回值对账（level=accepted/durable/...）。
+	// 注册 RESULT 回调：seq 与 SendLogs 返回值对账（level=accepted/durable/...）。
 	client.SetResultHandler(func(seq uint64, level string, code uint32, correlation string) {
 		fmt.Printf("batch seq=%d result=%s code=%d\n", seq, level, code)
 	})
@@ -46,22 +48,23 @@ func main() {
 	}
 	fmt.Println("connected to MBTA server")
 
-	batch := &core.SignalBatch{
-		Signals: []*core.SignalRecord{
-			{
-				SignalType:     "log",
-				TimeUnixNs:     time.Now().UnixNano(),
-				SeverityText:   "INFO",
-				SeverityNumber: 9,
-				Body:           "hello from mbta-go client example",
-				Attributes:     map[string]any{"service": "example"},
-			},
-		},
-	}
+	logs := &logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: []*logspb.LogRecord{{
+			TimeUnixNano:   uint64(time.Now().UnixNano()),
+			SeverityNumber: logspb.SeverityNumber_SEVERITY_NUMBER_INFO,
+			SeverityText:   "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
+				StringValue: "hello from mbta-go client example"}},
+			Attributes: []*commonpb.KeyValue{{
+				Key:   "service",
+				Value: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "example"}},
+			}},
+		}}}},
+	}}}
 
-	seq, err := client.SendBatch(ctx, batch)
+	seq, err := client.SendLogs(ctx, logs)
 	if err != nil {
-		log.Fatalf("send batch: %v", err)
+		log.Fatalf("send logs: %v", err)
 	}
 	fmt.Printf("batch sent, seq=%d\n", seq)
 }

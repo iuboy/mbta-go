@@ -14,6 +14,7 @@ package core
 // P256() 即 sm2p256v1，ECDH() 输出 32B x 坐标）、golang.org/x/crypto/hkdf + pollux/sm3。
 
 import (
+	"crypto/cipher"
 	"crypto/ecdh"
 	"crypto/hmac"
 	"crypto/rand"
@@ -206,6 +207,9 @@ type SessionKeys struct {
 	HandshakeKey []byte // finished MAC 专用（密钥用途分隔）
 	NoncePrefixC [4]byte
 	NoncePrefixS [4]byte
+	// aead 是按 C2SKey 构造的 AEAD 实例缓存（密钥不变 → 实例可复用；此前每帧
+	// 重建，intl 205ns / gm 572ns 纯开销，P3 裁决）。Wipe 时置 nil。
+	aead cipher.AEAD
 	// DualMACKey 是 dual_integrity 能力协商启用时追加派生的外层 HMAC 密钥，
 	// 即 HMAC(profileHash, DualMACKey, AD‖ciphertext)，见 envelope.go。
 	// nil = 未启用（该能力默认关闭，SelectedCapabilities 不含即不派生）。
@@ -232,6 +236,7 @@ func (k *SessionKeys) Wipe() {
 	}
 	k.NoncePrefixC = [4]byte{}
 	k.NoncePrefixS = [4]byte{}
+	k.aead = nil
 }
 
 // zeroize 就地清零密钥派生中间产物（best-effort，与 SessionKeys.Wipe 同一
@@ -278,6 +283,9 @@ func DeriveSessionKeys(p corepb.Profile, zz, thHello, tokenProof []byte) (*Sessi
 	}
 	keys := &SessionKeys{Profile: p}
 	keys.C2SKey = append([]byte(nil), okm[:keyLen]...)
+	if aead, aerr := NewAEAD(p, keys.C2SKey); aerr == nil {
+		keys.aead = aead
+	}
 	keys.S2CKey = append([]byte(nil), okm[keyLen:keyLen*2]...)
 	hsEnd := keyLen*2 + HMACKeyLen(p)
 	keys.HandshakeKey = append([]byte(nil), okm[keyLen*2:hsEnd]...)

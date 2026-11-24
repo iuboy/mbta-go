@@ -46,7 +46,7 @@ func TestBackpressure_NoCapacityRejection(t *testing.T) {
 
 	ctx := context.Background()
 	for range batches {
-		if _, err := cc.SendBatch(ctx, signalsOf(t, 1, "backpressure-probe")); err != nil {
+		if _, err := cc.SendOTLP(ctx, signalsOf(t, 1, "backpressure-probe")); err != nil {
 			t.Fatalf("send: %v", err)
 		}
 	}

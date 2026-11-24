@@ -15,11 +15,14 @@ import (
 
 // 已注册 capability（append-only；x- 前缀 = experimental）。
 const (
-	// CapTraceContext 启用 Batch.trace 承载 W3C trace 上下文。
+	// CapTraceContext Deprecated（批次 2 删除旧模型 Batch.trace，W3C 上下文改经
+	// 直通约定属性承载，spec 附录 B.1）：仍可宣告（KnownCaps 兼容面），协商选中
+	// 后无效果。
 	CapTraceContext = "trace_context"
 	// CapDatagram 表示 binding 提供不可靠通道（QUIC DATAGRAM，DGRAM 帧可用）。
 	CapDatagram = "datagram"
-	// CapCbor 允许 SignalBatch payload 使用 CBOR 编码（单连接单一 codec）。
+	// CapCbor Deprecated（批次 2 删除 CBOR codec）：仍可宣告（KnownCaps 兼容面），
+	// 协商选中后无效果。
 	CapCbor = "cbor"
 	// CapDualIntegrity：envelope 外层 HMAC（Envelope.mac = HMAC(profileHash,
 	// DualMACKey, AD‖ciphertext)）。默认关闭——注册进 KnownCaps（客户端可合法
@@ -103,13 +106,13 @@ func (p ServerPolicy) IsZero() bool {
 		len(p.SupportedCapabilities) == 0 && len(p.ZstdDict) == 0
 }
 
-// DefaultServerPolicy 返回 profile 对应的默认策略。能力集含 trace_context/
-// datagram/cbor/control_commands；dual_integrity 与 zstd_dict 已注册但默认
-// 不在其中（需经 WithPolicy 显式加入才协商启用）。
+// DefaultServerPolicy 返回 profile 对应的默认策略。能力集含 datagram/
+// control_commands；trace_context 与 cbor 已随旧模型废弃（KnownCaps 保留宣告
+// 兼容面），dual_integrity、zstd_dict、profiles 默认不在其中（显式启用）。
 func DefaultServerPolicy(p corepb.Profile) ServerPolicy {
 	return ServerPolicy{
 		Profile:               p,
-		SupportedCapabilities: []string{CapTraceContext, CapDatagram, CapCbor, CapControlCommands},
+		SupportedCapabilities: []string{CapDatagram, CapControlCommands},
 		AckMode:               corepb.AckMode_ACK_MODE_ACCEPTED_ONLY,
 		InitialCreditBatches:  DefaultInitialCreditBatches,
 		InitialCreditBytes:    DefaultInitialCreditBytes,
@@ -163,14 +166,6 @@ func (p ServerPolicy) Negotiate(clientCaps []string) []string {
 		}
 	}
 	return selected
-}
-
-// CodecFor 从选定的能力集推导 SignalBatch 编码（cbor 能力被选中即用 cbor，否则 proto）。
-func CodecFor(selected []string) corepb.Codec {
-	if slices.Contains(selected, CapCbor) {
-		return corepb.Codec_CODEC_CBOR
-	}
-	return corepb.Codec_CODEC_PROTO
 }
 
 // DefaultSinkDeadline 是服务端 sink handler 的 done 调用超时（超时合成 released）。

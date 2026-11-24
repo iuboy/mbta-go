@@ -105,23 +105,24 @@ func Write(w io.Writer, typ uint8, flags byte, payload []byte) error {
 		return NewError(ErrCodeProtocol, fmt.Sprintf("payload exceeds max frame size (%d > %d)", len(payload), MaxFrameBytes))
 	}
 
-	var hdr [FixedHeaderSz]byte
+	// 单缓冲单写（P3：TLS record 开销与 syscall 次数随写次数线性——头/varint/
+	// payload 拆三次写会把 31B 帧拆成 3 个 record）。栈上拼接，零额外分配。
+	var hdr [FixedHeaderSz + maxVarintLen]byte
 	hdr[0] = typ
 	hdr[1] = flags
+	lenN := putVarint(hdr[FixedHeaderSz:], uint64(len(payload)))
 
-	var lenBuf [maxVarintLen]byte
-	lenN := putVarint(lenBuf[:], uint64(len(payload)))
-
-	if err := writeFull(w, hdr[:]); err != nil {
-		return WrapError(ErrCodeProtocol, "write header", err)
-	}
-	if err := writeFull(w, lenBuf[:lenN]); err != nil {
-		return WrapError(ErrCodeProtocol, "write length", err)
-	}
-	if len(payload) > 0 {
-		if err := writeFull(w, payload); err != nil {
-			return WrapError(ErrCodeProtocol, "write payload", err)
+	if len(payload) == 0 {
+		if err := writeFull(w, hdr[:FixedHeaderSz+lenN]); err != nil {
+			return WrapError(ErrCodeProtocol, "write frame", err)
 		}
+		return nil
+	}
+	buf := make([]byte, 0, FixedHeaderSz+lenN+len(payload))
+	buf = append(buf, hdr[:FixedHeaderSz+lenN]...)
+	buf = append(buf, payload...)
+	if err := writeFull(w, buf); err != nil {
+		return WrapError(ErrCodeProtocol, "write frame", err)
 	}
 	return nil
 }

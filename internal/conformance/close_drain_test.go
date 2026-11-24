@@ -335,7 +335,7 @@ func TestClose_ClientFlushThenCloseIsLossless(t *testing.T) {
 
 	const batches = 4
 	for range batches {
-		if _, err := cc.SendBatch(ctx, signalsOf(t, 1, "flush-then-close")); err != nil {
+		if _, err := cc.SendOTLP(ctx, signalsOf(t, 1, "flush-then-close")); err != nil {
 			t.Fatalf("send: %v", err)
 		}
 	}
@@ -396,7 +396,7 @@ func TestClose_DrainInterruptedReportsPendingAsUnknown(t *testing.T) {
 
 	const batches = 3
 	for range batches {
-		if _, err := cc.SendBatch(ctx, signalsOf(t, 1, "inflight-when-link-drops")); err != nil {
+		if _, err := cc.SendOTLP(ctx, signalsOf(t, 1, "inflight-when-link-drops")); err != nil {
 			t.Fatalf("send: %v", err)
 		}
 	}
@@ -456,7 +456,7 @@ func TestClose_DrainTimeoutReportsPendingAsUnknown(t *testing.T) {
 
 	const batches = 2
 	for range batches {
-		if _, err := cc.SendBatch(ctx, signalsOf(t, 1, "inflight-at-drain-timeout")); err != nil {
+		if _, err := cc.SendOTLP(ctx, signalsOf(t, 1, "inflight-at-drain-timeout")); err != nil {
 			t.Fatalf("send: %v", err)
 		}
 	}

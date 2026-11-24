@@ -101,12 +101,12 @@ func TestZstdDict_FullChainSealWithDictOpenWithDict(t *testing.T) {
 		`{"level":"info","service":"inventory-api","msg":"order updated","order_id":"ord-000123","region":"cn-north-1"}`, 24)
 	env, _, sink, codec := startDictEnv(t)
 
-	plain := makeSignalBatch(t, 1, payload)
+	plain := makeOTLPPayload(t, 1, payload)
 	if len(plain) <= 512 {
 		t.Fatalf("fixture too small (%d bytes) to exercise dict path", len(plain))
 	}
 
-	batch := &core.Batch{Seq: 1, EventsCount: 1, Payload: plain}
+	batch := &core.Batch{Seq: 1, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: uint32(1), Payload: plain}
 	bw, err := core.Encode(batch)
 	if err != nil {
 		t.Fatal(err)
@@ -126,10 +126,10 @@ func TestZstdDict_FullChainSealWithDictOpenWithDict(t *testing.T) {
 		t.Fatalf("result = %v/%d, want accepted/ok", r.GetLevel(), r.GetCode())
 	}
 	ev := sink.waitEvent(t, 1, 5*time.Second)
-	if ev.Meta.Seq != 1 || ev.Meta.EventsCount != 1 {
-		t.Errorf("sink meta = seq %d events %d, want 1/1", ev.Meta.Seq, ev.Meta.EventsCount)
+	if ev.Meta.Seq != 1 || ev.Meta.SignalCount != 1 {
+		t.Errorf("sink meta = seq %d events %d, want 1/1", ev.Meta.Seq, ev.Meta.SignalCount)
 	}
-	if ev.Decoded == nil || len(ev.Decoded.Signals) != 1 || ev.Decoded.Signals[0].Body != payload {
+	if ev.Logs == nil || len(logRecords(ev.Logs)) != 1 || logRecordBody(logRecords(ev.Logs)[0]) != payload {
 		t.Error("sink payload mismatch after dict seal/open roundtrip")
 	}
 }
@@ -140,7 +140,7 @@ func TestZstdDict_CompressionRatio(t *testing.T) {
 	env, _, _, codec := startDictEnv(t)
 	payload := strings.Repeat(
 		`{"level":"info","service":"inventory-api","msg":"order updated","order_id":"ord-000123","region":"cn-north-1"}`, 16)
-	bw, err := core.Encode(&core.Batch{Seq: 1, EventsCount: 1, Payload: makeSignalBatch(t, 1, payload)})
+	bw, err := core.Encode(&core.Batch{Seq: 1, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: uint32(1), Payload: makeOTLPPayload(t, 1, payload)})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -188,7 +188,7 @@ func TestZstdDict_NoDictActive_FailClosed(t *testing.T) {
 	core.ResetZstdDicts()
 
 	env := startEnv(t, envConfig{})
-	batch := &core.Batch{Seq: 1, EventsCount: 1, Payload: makeSignalBatch(t, 1, "dict-less")}
+	batch := &core.Batch{Seq: 1, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: uint32(1), Payload: makeOTLPPayload(t, 1, "dict-less")}
 	bw, err := core.Encode(batch)
 	if err != nil {
 		t.Fatal(err)

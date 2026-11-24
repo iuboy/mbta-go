@@ -48,7 +48,7 @@
 | 包 | 职责 |
 |----|------|
 | `core` | 帧编解码、密钥日程、Envelope、错误码注册表、策略/协商、credit 账本与准入窗口、状态机、token 认证面 |
-| `corepb` | proto 生成（control/signal 消息 schema 权威：`proto/control.proto`） |
+| `corepb` | proto 生成（control 消息 schema 权威：`proto/control.proto`）；OTLP Data 消息来自上游 `go.opentelemetry.io/proto` |
 | `internal/protocol` | CoreHandler/CoreClient（握手、RESULT/CREDIT、sink 队列、reaper、去重准入） |
 | `internal/conformance` | 传输无关 conformance（帧/密钥日程/握手/credit/去重/envelope/sink/close） |
 | `internal/binding` | v1 + ntls 共享外壳（accept 循环、handler 配置、客户端握手编排） |

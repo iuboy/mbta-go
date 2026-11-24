@@ -72,9 +72,13 @@ func SealEnvelope(p SealParams) ([]byte, error) {
 		plain = c
 	}
 
-	aead, err := NewAEAD(p.Keys.Profile, p.Keys.C2SKey)
-	if err != nil {
-		return nil, WrapError(ErrCodeInternal, "seal: new aead", err)
+	aead := p.Keys.aead
+	if aead == nil {
+		// 密钥未带缓存（测试直构 SessionKeys 等）：退回逐帧重建。
+		var err error
+		if aead, err = NewAEAD(p.Keys.Profile, p.Keys.C2SKey); err != nil {
+			return nil, WrapError(ErrCodeInternal, "seal: new aead", err)
+		}
 	}
 	nonce := BuildNonce(p.Keys.NoncePrefixC, p.Seq)
 	ad := envelopeAD(p.FrameType, p.SessionID, p.KeyEpoch, p.Seq, p.Compression, p.Keys.Profile)
@@ -123,9 +127,13 @@ func OpenEnvelope(frameType uint8, sessionID []byte, keys *SessionKeys, dict *Zs
 			return nil, NewError(ErrCodeEnvelopeOpenFail, "dual integrity mac mismatch")
 		}
 	}
-	aead, err := NewAEAD(keys.Profile, keys.C2SKey)
-	if err != nil {
-		return nil, WrapError(ErrCodeInternal, "open: new aead", err)
+	aead := keys.aead
+	if aead == nil {
+		// 密钥未带缓存：退回逐帧重建。
+		var err error
+		if aead, err = NewAEAD(keys.Profile, keys.C2SKey); err != nil {
+			return nil, WrapError(ErrCodeInternal, "open: new aead", err)
+		}
 	}
 	nonce := BuildNonce(keys.NoncePrefixC, env.GetSeq())
 	plain, err := aead.Open(nil, nonce[:], env.GetCiphertext(), ad)

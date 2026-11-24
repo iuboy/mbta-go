@@ -139,7 +139,7 @@ func TestDualIntegrity_NotNegotiated_MACFieldRejected(t *testing.T) {
 
 	// 用一把伪造密钥给 envelope 附 mac（模拟未协商连接上的注入）。
 	rogue := bytes.Repeat([]byte{0xA7}, core.HMACKeyLenIntl)
-	batch := &core.Batch{Seq: 1, EventsCount: 1, Payload: makeSignalBatch(t, 1, "rogue-mac")}
+	batch := &core.Batch{Seq: 1, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: uint32(1), Payload: makeOTLPPayload(t, 1, "rogue-mac")}
 	bw, err := core.Encode(batch)
 	if err != nil {
 		t.Fatal(err)
@@ -168,7 +168,7 @@ func TestDualIntegrity_NegotiatedButMACMissingRejected(t *testing.T) {
 	env := startEnv(t, envConfig{serverCaps: server, clientCaps: client})
 
 	// 有协商密钥但 SealParams 不传 DualMACKey → mac 为空。
-	batch := &core.Batch{Seq: 1, EventsCount: 1, Payload: makeSignalBatch(t, 1, "no-mac")}
+	batch := &core.Batch{Seq: 1, Kind: core.SignalKindLogs, Encoding: core.PayloadEncodingOTLPProtobuf, SignalCount: uint32(1), Payload: makeOTLPPayload(t, 1, "no-mac")}
 	bw, err := core.Encode(batch)
 	if err != nil {
 		t.Fatal(err)

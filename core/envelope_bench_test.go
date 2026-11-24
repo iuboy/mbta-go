@@ -13,8 +13,11 @@ import (
 	"testing"
 	"time"
 
-	corepb "github.com/iuboy/mbta-go/corepb"
+	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 	"google.golang.org/protobuf/proto"
+
+	corepb "github.com/iuboy/mbta-go/corepb"
 )
 
 // benchKeysOnce 派生一份 intl 会话密钥（全部 envelope 基准共用；随机数成本
@@ -50,27 +53,33 @@ func benchLogBody(size int, salt int) string {
 }
 
 // benchBatchWire 构造目标大小的 Batch 消息编码（SealEnvelope 的明文输入）。
-// nSignals 条 log signal，body 平分到接近 target 字节。
+// nSignals 条 OTLP LogRecord，body 平分到接近 target 字节；Batch 按直通模型
+// 封装（kind=LOGS + 实测 signal_count）。
 func benchBatchWire(b *testing.B, target int, nSignals int) []byte {
 	b.Helper()
-	bodySize := target/nSignals - 64 // 每条 signal 的 header 开销近似
+	bodySize := target/nSignals - 64 // 每条 record 的 header 开销近似
 	if bodySize < 16 {
 		bodySize = 16
 	}
-	signals := make([]*SignalRecord, nSignals)
-	for i := range signals {
-		signals[i] = &SignalRecord{
-			SignalType: SignalTypeLog,
-			TimeUnixNs: time.Now().UnixNano(),
-			Body:       benchLogBody(bodySize, i),
+	recs := make([]*logspb.LogRecord, nSignals)
+	for i := range recs {
+		recs[i] = &logspb.LogRecord{
+			TimeUnixNano: uint64(time.Now().UnixNano()),
+			SeverityText: "INFO",
+			Body: &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{
+				StringValue: benchLogBody(bodySize, i)}},
 		}
 	}
-	sb := &SignalBatch{Signals: signals}
-	payload, err := MarshalSignalBatchCodec(corepb.Codec_CODEC_PROTO, sb)
+	payload, err := proto.Marshal(&logspb.LogsData{ResourceLogs: []*logspb.ResourceLogs{{
+		ScopeLogs: []*logspb.ScopeLogs{{LogRecords: recs}},
+	}}})
 	if err != nil {
-		b.Fatalf("marshal signal batch: %v", err)
+		b.Fatalf("marshal otlp logs: %v", err)
 	}
-	bw, err := Encode(&Batch{Seq: 1, EventsCount: uint32(nSignals), Payload: payload})
+	bw, err := Encode(&Batch{
+		Seq: 1, Kind: SignalKindLogs, Encoding: PayloadEncodingOTLPProtobuf,
+		SignalCount: uint32(nSignals), Payload: payload,
+	})
 	if err != nil {
 		b.Fatalf("encode batch: %v", err)
 	}

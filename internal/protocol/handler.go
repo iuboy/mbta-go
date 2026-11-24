@@ -51,6 +51,15 @@ const (
 // 上限（HandlerConfig.PreAuthHandshakeTimeout ≤ 0 时采用）。
 const preAuthHandshakeTimeout = 30 * time.Second
 
+// sessionLog 把二进制 session_id 转成日志安全文本（hex 截断 16 字节 → 32 字符；
+// 此前 %s 直打 16B 二进制在日志聚合里显示为乱码转义序列，P3 裁决）。
+func sessionLog(id []byte) string {
+	if len(id) == 0 {
+		return ""
+	}
+	return hex.EncodeToString(id)
+}
+
 // EpochAllocator 按 agent 单调分配连接纪元（服务端级共享；r2 审查裁决：
 // epoch 必须服务端分配，否则票据丢失后 agent 被围栏死锁）。
 type EpochAllocator struct {
@@ -115,7 +124,6 @@ type CoreHandler struct {
 
 	keys    atomic.Pointer[core.SessionKeys]
 	negCaps atomic.Value // []string selected capabilities
-	codec   atomic.Value // corepb.Codec
 
 	// credit 模型 B（服务端权威）。
 	credit        *core.CreditManager // 准入/去重/守恒单一真相（根治版：grant 令牌化）
@@ -221,7 +229,7 @@ func (h *CoreHandler) Handle(ctx context.Context) error {
 			h.config.OnSession(core.SessionEvent{
 				Type:       core.SessionDisconnected,
 				AgentID:    h.getAgentID(),
-				SessionID:  string(h.getSessionID()),
+				SessionID:  string(h.getSessionID()), // 与 CONNECTED 同形（原始字节；hex 仅日志面）
 				RemoteAddr: h.tr.RemoteAddr(),
 			})
 		}
@@ -244,7 +252,7 @@ func (h *CoreHandler) Handle(ctx context.Context) error {
 	case <-done:
 		dataClean = true
 	case <-time.After(drainTimeout):
-		slog.Warn("data goroutines did not exit in drain timeout; abandoning", "session", string(h.getSessionID()))
+		slog.Warn("data goroutines did not exit in drain timeout; abandoning", "session", sessionLog(h.getSessionID()))
 	}
 
 	// sink 排空（有界，先于 inflight 释放）：durable 批次在 CLOSE 声明的排空预算内
@@ -259,7 +267,7 @@ func (h *CoreHandler) Handle(ctx context.Context) error {
 		case <-drained:
 		case <-time.After(drainTimeout):
 			sinkCancel()
-			slog.Warn("sink workers did not drain; abandoning", "session", string(h.getSessionID()))
+			slog.Warn("sink workers did not drain; abandoning", "session", sessionLog(h.getSessionID()))
 		}
 	}
 
@@ -355,7 +363,7 @@ func (h *CoreHandler) handleControlFrame(ctx context.Context, f core.Frame) (boo
 		h.handleClose(ctx, f.Payload)
 		return true, nil
 	case core.TypeAbort:
-		slog.Info("client aborted", "session", string(h.getSessionID()))
+		slog.Info("client aborted", "session", sessionLog(h.getSessionID()))
 		return true, nil
 	default:
 		// 类型错域：data 域帧（0x80+，QUIC 恶意客户端可在 control 流上发送）
@@ -442,7 +450,6 @@ func (h *CoreHandler) handleHello(ctx context.Context, payload []byte) error {
 		selected = slices.DeleteFunc(selected, func(c string) bool { return c == core.CapZstdDict })
 	}
 	h.negCaps.Store(selected)
-	h.codec.Store(core.CodecFor(selected))
 
 	// token_proof 验证（先于任何密钥派生——防仅持票据者注入）。
 	thHello, err := core.TranscriptHello(hello.GetProfile(), &hello)
@@ -524,7 +531,7 @@ func (h *CoreHandler) handleHello(ctx context.Context, payload []byte) error {
 	// 在首条数据前不可命令寻址——参考实现的所有 agent 持续发送遥测，实际影响
 	// 仅限重放窗口的消除。
 	slog.Info("handshake completed", "agent", core.SanitizeForLog(hello.GetAgentId()),
-		"session", string(h.getSessionID()), "epoch", h.epoch, "profile", core.ProfileName(hello.GetProfile()))
+		"session", sessionLog(h.getSessionID()), "epoch", h.epoch, "profile", core.ProfileName(hello.GetProfile()))
 
 	// HA 重定向：握手完成后任意时刻可发；发出后关闭连接。
 	if h.config.RedirectChecker != nil {
@@ -569,7 +576,6 @@ func (h *CoreHandler) handleAuthFailure(ctx context.Context, hello *core.Hello) 
 	// 残留清理：negCaps/codec 在验证前已 Store——认证失败后清空，防半初始化
 	// 状态泄漏到后续 HELLO 重试（review F28）。
 	h.negCaps.Store([]string(nil))
-	h.codec.Store(corepb.Codec(0))
 	// 渐进退避：认证失败可无限重试（retryable NAK），但无成本暴力尝试应逐次
 	// 变慢——阻塞的是本连接 goroutine，不影响其他连接。
 	if n := h.helloFailures.Add(1); n > 3 {

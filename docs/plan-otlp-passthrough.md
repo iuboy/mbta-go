@@ -304,13 +304,15 @@ forwarder 的 `otlp_proto.go` 目前把属性值渲染成字符串入库，这�
 1. **EventID 去处 → 约定属性 `event_id`（保留键）**。依据：forwarder 的
    PG/Greptime/Doris 存储层以 EventID 为行级幂等键（UNIQUE (event_id,
    created_at)），丢弃即破坏重放幂等。规则：校验不要求该属性存在；下游幂等键 =
-   attributes["event_id"]，缺失由最终 sink 自生成；约定待批次 2 修订附录 B 时
-   落文。下游迁移：forwarder 三处读写改属性读写，存储 schema 不动。
+   attributes["event_id"]，缺失由最终 sink 自生成；约定已随批次 2 落入 spec
+   附录 B.1。下游迁移：forwarder 三处读写改属性读写，存储 schema 不动。
 2. **日志/指标 tracestate → 约定属性 `w3c.tracestate`**（span 原生字段不动）。
    依据：三个下游今日均未设置 TraceState，迁移成本为零；OTLP 只有 Span 有该
    字段。将来 OTLP 推广到日志信号时升 proto 依赖即自动获得。
 3. **采用直通，分两批**：批次 1（已实施，纯加法共存，reserved 10/11 预登记）→
-   批次 2（删除旧模型，reserved 3/4）。三下游无需同步发版。
+   批次 2（**已实施**，2026-11-24：旧模型删除，`signal.proto`/`signal.pb.go` 删除，
+   Batch reserved 3/4 与 "trace"/"events_count"，空壳 `Codec` 枚举删除；
+   spec §4.3/§4.3a/§8.2/§8.4/§10.2/§11.3/附录 B 同步修订）。三下游无需同步发版。
 
 **遗留开放点（批次 2 前须收敛）**：
 

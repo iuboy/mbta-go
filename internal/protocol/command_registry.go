@@ -121,6 +121,13 @@ func (r *CommandRegistry) SendCommand(ctx context.Context, agentID string, cmd *
 	if !h.hasCapability(core.CapControlCommands) {
 		return nil, ErrAgentNoCapability
 	}
+	// 签发时间盖章：agent 侧对 issued_at 有时效校验（commandMaxAge /
+	// commandFutureTolerance，P1-5 降级防线），零值在其时钟下是 56 年前的陈旧
+	// 命令，必然被拒。调用方未显式设置时在此填充发送时刻；显式设置的（例：
+	// 跨时钟域部署方自行补偿）原样发送。
+	if cmd.GetIssuedAtUnix() == 0 {
+		cmd.IssuedAtUnix = time.Now().Unix()
+	}
 
 	timeout := DefaultCommandAckTimeout
 	if r.timeouts != nil {

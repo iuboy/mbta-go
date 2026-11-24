@@ -17,20 +17,23 @@
 | 服务端准入/守恒 | 单锁单结构（`CreditManager`：准入 + 去重 + credit 回收） | `core/credit.go` |
 | CREDIT 攒批发放 | 懒 arm 100ms 定时器（首个 Settle 触发，替代常驻 ticker） | `internal/protocol/handler_batch.go`（`maybeScheduleFlush`） |
 | sink 异步队列 | 懒启动 worker（首个成功入队触发）+ 条数/字节双限界 | `internal/protocol/handler_sink.go` |
-| SendBatch 锁粒度 | `sendMu` 临界区内仅 seq 分配 + 编码 + 封装 + credit 消耗；帧写在临界区外 | `internal/protocol/client.go` |
+| 发送临界区 | `sendMu` 内仅 seq 分配 + OTLP 编码 + AEAD 封装 + credit 消耗；帧写在临界区外 | `internal/protocol/client.go` |
 | QUIC 写超时 | ctx deadline 绑定 `SetWriteDeadline`（流控背压下防永久阻塞） | `v1/quic_transport.go` / `v1/client.go` |
+| 帧写合并 | header+varint+payload 合并单缓冲单次 writeFull（TCP 系小帧少一次 syscall） | `core/frame.go`（`Frame.Write`） |
+| AEAD 复用 | `SessionKeys` 派生时缓存 cipher.AEAD，Seal/Open 免重复 NewAEAD | `core/keyschedule.go` / `core/envelope.go` |
 
-## 二、序列化策略：SignalCodec 注册表
+## 二、序列化策略：OTLP 直通
 
-SignalBatch 的编码由 `core.SignalCodec` 接口 + 包级注册表分发（`core/codec.go`）；HELLO 协商（`core.CodecFor`，`cbor` 能力被选中即用 cbor）决定用哪种 codec。
+批次负载为 OTLP Data 消息的 protobuf 编码（`core/otlp.go`：`DecodePayload` 校验链 +
+`KindOf`/`CountOtlpRecords`），schema 权威 = 上游
+`go.opentelemetry.io/proto`（含 `profiles/v1development`）。MBTA 不维护平行数据模型
+（旧 SignalBatch/SignalRecord 与 proto/CBOR 双 codec 已删除），OTLP/OTEP 演进不改 wire。
 
-| Codec | capability | 实现 | 适用 |
-| ----- | ---------- | ---- | ---- |
-| Protobuf | —（默认） | `core/codec_proto.go`（经 corepb AnyValue oneof） | **baseline 默认**：wire 紧凑、跨语言、OTLP 互通 |
-| CBOR | `cbor` | `core/codec_cbor.go`（fxamacker/cbor v2，Canonical EncMode） | constrained 场景：自描述、紧凑 |
-
-- 第三方可经 `core.RegisterCodec` 注册私有 codec（注册表开放，见 codec.go 注释）。
-- **Raw 快速路径**：`SinkOptions{Raw: true}` 注册的 sink 收到 `BatchEvent.Raw`（协商 codec 的原始字节），跳过逐事件解码；`BatchMeta.EventsCount` 供不解码取事件数。
+- **Raw 快速路径**：`SinkOptions{Raw: true}` 注册的 sink 收到 `BatchEvent.Raw`（OTLP
+  payload 原始字节），跳过服务端 OTLP 解码校验，可逐字节转发（中继形态）；
+  `BatchMeta.SignalCount` 供不解码取规模。
+- 解码校验有界：记录数 ≤ `MaxOtlpRecords`、属性 key 长度/控制字符、嵌套深度上限——
+  恶意 OTLP 不能以深层嵌套或海量小记录放大服务端内存（spec §4.3a）。
 
 ## 三、密码套件（profile）
 
@@ -97,7 +100,7 @@ reliable BATCH 通道为 at-least-once（会话内 exactly-once 投递效果）�
 
 | 文件 | 覆盖 | 报告维度 |
 | ---- | -------- | -------- |
-| `test/bench_test.go` | E2E：握手 1-RTT / Raw 与 facade SendBatch 吞吐 / RESULT 延迟 / 大 batch | ns/op + MB/s + batch/op |
+| `test/bench_test.go` | E2E：握手 1-RTT / Raw 与 facade SendOTLP 吞吐 / RESULT 延迟 / 大 batch | ns/op + MB/s + batch/op |
 | `test/perf_bench_test.go` | `TestPerfExport`：各环节延迟 + E2E 吞吐采集与 JSON 导出 | JSON 报告 |
 
 ### 其他

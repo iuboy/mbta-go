@@ -46,11 +46,17 @@ client.SetResultHandler(func(seq uint64, level string, code uint32, correlation 
     }
 })
 
-// client 已就绪，直接发送；返回连接级序号
-seq, err := client.SendBatch(ctx, &core.SignalBatch{
-    Signals: []*core.SignalRecord{
-        {SignalType: "log", Body: "hello world"},
-    },
+// client 已就绪，直接发送 OTLP 日志；返回连接级序号
+seq, err := client.SendLogs(ctx, &logspb.LogsData{
+    ResourceLogs: []*logspb.ResourceLogs{{
+        ScopeLogs: []*logspb.ScopeLogs{{
+            LogRecords: []*logspb.LogRecord{{
+                TimeUnixNano:   uint64(time.Now().UnixNano()),
+                SeverityText:   "INFO",
+                Body:           &commonpb.AnyValue{Value: &commonpb.AnyValue_StringValue{StringValue: "hello world"}},
+            }},
+        }},
+    }},
 })
 ```
 
@@ -74,8 +80,13 @@ if err := client.Connect(ctx); err != nil {
     log.Fatal(err)
 }
 
-seq, err := client.SendBatch(ctx, batch)
+seq, err := client.SendLogs(ctx, batch)
 ```
+
+> 批次负载为 **OTLP Data 消息直通**（`SendLogs`/`SendMetrics`/`SendTraces`/`SendProfiles`
+> 或任意 OTLP 消息的 `SendOTLP`），schema 权威 =
+> [`go.opentelemetry.io/proto/otlp`](https://pkg.go.dev/go.opentelemetry.io/proto/otlp)
+> 对应类型；OTLP/OTEP 演进时 MBTA wire 不变。
 
 ### 服务端
 
@@ -91,8 +102,9 @@ server, err := mbta.NewServer(
     // 注册式 sink：供给偏好（Raw/Durable/Async）静态声明
     mbta.WithSink(core.SinkOptions{Durable: true},
         func(ctx context.Context, ev core.BatchEvent, done func(core.Outcome)) {
-            // ev.Decoded（*SignalBatch）或 ev.Raw（原始编码字节）
-            if err := persist(ctx, ev.Decoded); err != nil {
+            // ev.Logs/ev.Metrics/ev.Traces/ev.Profiles（按 kind 解码的 OTLP Data）
+            // 或 ev.Raw（原始 OTLP payload 字节，中继形态）
+            if err := persist(ctx, ev.Logs); err != nil {
                 done(core.Outcome{Level: core.OutcomeRejected, Code: core.CodeInternal})
                 return
             }
@@ -150,7 +162,7 @@ default:
 | `WithAgent(id, token)`     | 设置 Agent 标识与令牌               |
 | `WithVersion(v)`           | 指定协议版本（`v1`/`ntls`）         |
 | `WithAgentMeta(meta)`      | 设置 HELLO 元数据（hostname/os 等） |
-| `WithCapabilities(caps)`   | 声明能力（trace_context/datagram/cbor） |
+| `WithCapabilities(caps)`   | 声明能力（datagram/control_commands 等） |
 | `WithV1Credentials(creds)` | 配置 V1（QUIC）TLS 凭据             |
 | `WithNTLSCredentials(cfg)` | 配置 NTLS（TCP+TLCP）凭据           |
 | `WithClientMetrics(m)`     | 注入指标收集器                      |
@@ -178,7 +190,7 @@ default:
 
 完整可运行示例位于 [`examples/`](./examples/)：
 
-- [`examples/basic_client/`](./examples/basic_client/) —— 最小客户端：Dial + SendBatch + RESULT 回调
+- [`examples/basic_client/`](./examples/basic_client/) —— 最小客户端：Dial + SendLogs + RESULT 回调
 - [`examples/basic_server/`](./examples/basic_server/) —— 最小服务端：监听 + WithSink + 认证
 
 示例使用 `test/data/certificates/` 下的测试证书（`make gen-certs` 生成）。
@@ -200,7 +212,7 @@ default:
 
 ### 接口桥接
 
-- `core.BatchHandler`（`OnBatch` 注册式）— 数据投递（Raw/Decoded 按 SinkOptions 供给）
+- `core.BatchHandler`（`OnBatch` 注册式）— 数据投递（按 kind 解码的 OTLP Data 或 Raw 字节，按 SinkOptions 供给）
 - `core.TokenValidator`（`ResolveToken` 必选）— 认证令牌验证与 token_proof 校验（**token 必须 ≥128bit 随机熵**：proof 可被离线猜解，低熵 token 使认证退化为字典攻击；见 core spec §2.2 要点 9）
 - `core.OnSession` — 会话生命周期回调
 - `core.RedirectChecker` — HA leader 重定向
