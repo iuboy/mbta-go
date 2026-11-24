@@ -109,6 +109,10 @@ func (t *FakeTransport) Multiplexing() protocol.MultiplexModel {
 // RemoteAddr 满足 protocol.Transport 接口；FakeTransport 无真实对端，返回 nil。
 func (t *FakeTransport) RemoteAddr() net.Addr { return nil }
 
+// DataQuiescent 实现 protocol.DataQuiescer：DataIn 见底即静默。测试经通道直接
+// 注入帧，帧一经入队即可被 dataLoop 取走，与 TCP binding「按到达序分流」的语义一致。
+func (t *FakeTransport) DataQuiescent() bool { return len(t.DataIn) == 0 }
+
 // Close 幂等关闭。关闭 ControlIn/DataIn 使阻塞的 RecvControlFrame/RecvDataFrame
 // 收到 io.EOF（接收方与 close 并发是安全的）。Sent 不关闭：协议层 goroutine
 // 可能仍在并发发送（close vs send 是 data race）；已缓冲的帧仍可被测试读取。

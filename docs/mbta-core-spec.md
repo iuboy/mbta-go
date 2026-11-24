@@ -301,6 +301,19 @@ Client                                          Server
 - CLOSE 携带 `drain_timeout_ms`，服务端 MUST clamp 到 [1000, 30000] ms 作为排空预算。
 - 客户端 drain 判定 = 计数谓词：**全部已发 seq 均达终态**（连续终态前缀水位 == last_sent，或等价的在途计数归零）。MUST NOT 用 `max(已终态 seq) == last_sent` 的 max 谓词（乱序 durable 下提前关连接丢数据）。客户端 drain 等待上限默认 30s，超时强制关闭。
 - 服务端收尾路径：有界排空数据面与 sink 队列；对放弃的在途项合成 released（上表第 3 行）。
+- **CLOSE 与数据的先后（规范性，防发完即 Close 丢尾）**：
+  - 客户端 MUST 在发送 CLOSE **之前**结束 data 发送方向（QUIC 为 data stream 的
+    FIN；TCP 系单连接按帧序天然保序，无独立动作）——服务端以 FIN 为界区分 CLOSE
+    之前 / 之后到达的 BATCH；
+  - 服务端处理 CLOSE 时 MUST 先等 data 面静默（先于 CLOSE 到达的 BATCH 全部完成
+    准入处置），再进入 Draining——先入 Draining 会把积压当作排空期新 seq 释放或
+    随 data loop 退出遗弃；
+  - 服务端对已收下的每个 BATCH MUST 恰有一个终态 RESULT（禁止沉默）；
+  - 传输层关闭 MUST 保证已写出的最终帧送达（QUIC：以 FIN 结束 control stream 并
+    等待对端关闭或有界宽限期，MUST NOT 写完最终帧立即发 CONNECTION_CLOSE——后者
+    不冲刷排队数据，零丢包下也丢帧）；
+  - 客户端 drain 被打断（连接中断 / 排空超时）时，MUST 对每个未终态 seq 通知应用
+    层（本地合成结果"结果未知"）——清账本不上报等于静默丢失，应用无从重投。
 
 ---
 
@@ -643,9 +656,17 @@ Multiplexing / Close / RemoteAddr
 
 ### 9.3 pre-auth 策略（binding 内建职责）
 
-- **pre-auth 超时**：认证通过前的读等待 MUST 有界（参考值 30s：QUIC 等待首个 control stream、TCP 每帧读超时）——防未认证静默连接无限占用并发槽位。
+- **pre-auth 超时**：认证通过前的读等待 MUST 有界——逐帧空闲超时（参考值 30s）
+  **加握手总时限**（参考值 30s：从连接进入到 HELLO 处理完成，到点即拆连接）。
+  仅逐帧超时只约束「静默」：持续发送无害帧或反复重试 HELLO 的未认证对端可无限
+  占用并发槽位。认证完成后连接不再受握手总时限约束。
+- **认证前帧上限**：认证前的接收帧 MUST 受握手帧上限约束（参考值 64KiB，消息有
+  天然小上界），而非数据面的帧上限——否则未认证对端以少量 16MiB 帧钉住大量内存。
+- **认证前 data 帧不排队**：合法客户端在握手完成前拿不到会话密钥、发不出合法
+  BATCH；认证前到达的 data 域帧 MUST 丢弃（不入逻辑通道缓冲）——入队会让未认证
+  对端把读循环钉死在满通道上（通道发送阻塞期间逐帧读超时失效）并驻留内存。
 - **pre-auth 限速**：proof 验证前的 CPU 放大面（ECDH+HKDF+候选反查）SHOULD 按连接限速。
-- **认证后切换**：握手完成后 binding 把读超时切换到认证后空闲超时（默认 5 分钟，TCP 由 PING 维持活性）。
+- **认证后切换**：握手完成后 binding 把读超时切换到认证后空闲超时（默认 5 分钟，TCP 由 PING 维持）。
 - **数据面延迟启动**：服务端 MUST 在握手完成前不启动数据面处理路径（未握手到达的 data 帧不进入处理；缓冲必须有界）。
 - 传输层 MUST 强制 TLS 1.3 / TLCP；证书校验 MUST NOT 关闭（§11.1）。
 

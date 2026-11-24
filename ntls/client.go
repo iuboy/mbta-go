@@ -2,6 +2,7 @@ package ntls
 
 import (
 	"context"
+	"errors"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -102,6 +103,10 @@ func (t *ntlsClientTransport) WriteFrame(ctx context.Context, typ uint8, payload
 
 // CloseConn 关闭底层连接：置 closed 并关闭 done（并发到达的 WriteFrame 快速失败），
 // drain 写信号量（5s 超时兜底）后关 conn。
+//
+// 幂等：连接已被关闭时返回 nil。写失败路径（WriteFrame）会直接关 conn 而不经过
+// 这里，其后用户调用 Close() 时不应收到 "use of closed network connection"——
+// 连接确实已关，报告成功才是 Close 的语义。
 func (t *ntlsClientTransport) CloseConn() error {
 	// drain 写信号量（5s 超时兜底）并不归还：阻止后续 WriteFrame 在关闭后挂起或
 	// 对已关 conn 写（与服务端 tcpTransport.Close 对称）。done 关闭让并发到达的
@@ -113,7 +118,11 @@ func (t *ntlsClientTransport) CloseConn() error {
 		case <-time.After(5 * time.Second):
 		}
 	}
-	return t.conn.Close()
+	err := t.conn.Close()
+	if errors.Is(err, net.ErrClosed) {
+		return nil
+	}
+	return err
 }
 
 // NewClient 创建 ntls 客户端（仅构造不连接；连接用 [Client.Connect]）。
@@ -281,4 +290,10 @@ func (c *Client) SessionID() string {
 // SelectedCapabilities 返回握手协商选定的能力集（握手前为 nil）。
 func (c *Client) SelectedCapabilities() []string {
 	return c.core.SelectedCapabilities()
+}
+
+// PendingSeqs 返回仍在等待终态 RESULT 的 batch seq（升序快照）。握手完成前、
+// Close 后均返回 nil。
+func (c *Client) PendingSeqs() []uint64 {
+	return c.core.PendingSeqs()
 }

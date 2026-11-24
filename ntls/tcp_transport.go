@@ -29,6 +29,8 @@ type tcpTransport struct {
 	controlCh chan core.Frame // control 帧（type 高位=0）
 	dataCh    chan core.Frame // data 帧（BATCH/DATAGRAM）
 	done      chan struct{}   // Close 时关闭，唤醒阻塞在 channel 发送的 readLoop
+	// preAuthDropped 统计认证前被丢弃的 data 帧数（诊断用，见 [tcpTransport.readLoop]）。
+	preAuthDropped atomic.Int64
 
 	closeMu sync.Mutex
 	closed  bool
@@ -60,8 +62,14 @@ func newTCPTransport(conn net.Conn, maxFrame uint64) *tcpTransport {
 	return t
 }
 
-// limits 返回帧上限（0=默认）。
+// limits 返回帧上限（0=默认）。认证前取握手帧上限 core.MaxHandshakeFrameBytes：
+// 此时唯一合法的 inbound 帧是 HELLO（天然小上界，超额 HELLO 本就被拒），沿用
+// 16MiB 默认上限会让未认证对端以少量帧钉住大量内存（分配发生在上限校验之后，
+// 只有把上限压下来才拦得住）。
 func (t *tcpTransport) limits() core.FrameLimits {
+	if !t.authed.Load() {
+		return core.FrameLimits{MaxFrameBytes: core.MaxHandshakeFrameBytes}
+	}
 	return core.LimitsFor(t.maxFrame)
 }
 
@@ -83,23 +91,56 @@ func (t *tcpTransport) readLoop() {
 		if err := t.conn.SetReadDeadline(time.Now().Add(timeout)); err != nil {
 			return
 		}
-		f, err := core.Read(t.conn, t.limits())
+		// 帧上限在读完 length 之后才解析（core.ReadWithLimit）：以帧到达时刻的认证
+		// 状态为准。本次迭代可能开始于认证前、返回于认证后，用迭代开始时的快照会把
+		// 认证后到达的首个大帧误判超限。
+		f, err := core.ReadWithLimit(t.conn, func(uint64) core.FrameLimits { return t.limits() })
 		if err != nil {
 			// 静默 return 曾使连接异常断开无从排查（review P3-16）；Debug 级
 			// 避免对端主动断开的高频噪音。
 			slog.Debug("tcp read loop ended", "error", err)
 			return
 		}
-		ch := t.dataCh
 		if core.IsControlType(f.Header.Type) {
-			ch = t.controlCh
+			select {
+			case t.controlCh <- f:
+			case <-t.done:
+				return
+			}
+			continue
+		}
+		if !t.authed.Load() {
+			// 认证前的 data 帧不入队：合法客户端在握手完成前拿不到密钥，发不出
+			// 合法 BATCH；入队只会让未认证对端把读循环钉在满通道上（阻塞在通道
+			// 发送期间读超时失效）并驻留内存（spec §9.3「缓冲必须有界」）。
+			// 判定取帧读出之后的认证状态：HELLO 交给控制循环后本次迭代立即开始，
+			// 此时客户端收到 HELLO_ACK 发来的首批 BATCH 必须被正常入队。
+			t.notePreAuthDrop()
+			continue
 		}
 		select {
-		case ch <- f:
+		case t.dataCh <- f:
 		case <-t.done:
 			return
 		}
 	}
+}
+
+// notePreAuthDrop 记录认证前被丢弃的 data 帧（首帧留一条 Debug 日志，之后只计数，
+// 避免被未认证对端当作日志放大面）。
+func (t *tcpTransport) notePreAuthDrop() {
+	if t.preAuthDropped.Add(1) == 1 {
+		slog.Debug("pre-auth data frame dropped (not queued before authentication)")
+	}
+}
+
+// DataQuiescent 实现 protocol.DataQuiescer：data 逻辑通道见底即静默。
+//
+// 读循环单 goroutine 按到达序把帧分流到两个逻辑通道，controlLoop 取到 CLOSE 时，
+// 先于 CLOSE 到达的 data 帧必然已入队（或已在处置中——由协议层的在途计数覆盖）。
+// 读循环手里「已读出、尚未入队」的帧只可能是 CLOSE 之后到达的，不属于排空范围。
+func (t *tcpTransport) DataQuiescent() bool {
+	return len(t.dataCh) == 0
 }
 
 // MarkAuthed 实现 protocol.AuthMarker：HELLO_ACK 后由协议层调用，切换读超时档位。

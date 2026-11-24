@@ -478,12 +478,26 @@ func (c *CoreClient) Close() error {
 	return c.connErr
 }
 
-// close 是用户侧终态（发 CLOSE → drain → teardown）。
-// 与 fatalTeardown 共享 teardownPhase 序列——两条路径的未来演化（新增清理步骤）
-// 只需改一处。
+// close 是用户侧终态（进入 Draining → 结束 data 发送方向 → 发 CLOSE → drain →
+// teardown）。与 fatalTeardown 共享 teardownPhase 序列——两条路径的未来演化（新增
+// 清理步骤）只需改一处。
 func (c *CoreClient) close() {
 	c.closed.Store(true)
-	closeMsg := &core.CloseMsg{Reason: "client closing"}
+	// 先进入 Draining：此后新的 SendBatch 被拒，下面结束的 data 发送方向不会再有
+	// 并发写入。进入失败（非 Ready 出发，如从未连接）直接收敛，不等排空。
+	draining := c.sm.Transition(core.StateDraining) == nil
+	// 先结束 data 发送方向（QUIC：data stream FIN），再发 CLOSE——服务端以 FIN 为界
+	// 区分 CLOSE 之前 / 之后的 BATCH（[DataQuiescer]）。顺序反了，服务端会把「发完
+	// 即 Close」的尾巴当作排空期新 seq 释放，甚至随 data loop 退出而遗弃。
+	if dc, ok := c.transport().(DataCloser); ok {
+		if err := dc.CloseDataSend(); err != nil {
+			slog.Debug("close data send side", "error", err)
+		}
+	}
+	// CLOSE 携带排空预算：服务端据此 clamp 出 data / sink 排空上限。不带时服务端按
+	// 缺省 5s（[defaultDataDrainTimeout]）排空，与本端的 DrainTimeout（缺省 30s）
+	// 脱节——慢 sink 上在途的 durable 批次在服务端被提前降级为 released，而本端仍在等。
+	closeMsg := &core.CloseMsg{Reason: "client closing", DrainTimeoutMs: c.drainTimeoutMs()}
 	if payload, err := core.Encode(closeMsg); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if tr := c.transport(); tr != nil {
@@ -493,14 +507,30 @@ func (c *CoreClient) close() {
 		}
 		cancel()
 	}
-	if err := c.sm.Transition(core.StateDraining); err == nil {
-		c.drain() // Draining 进入成功才等排空；失败（非 Ready 出发）直接收敛
+	if draining {
+		c.drain()
 	}
 	c.teardownPhase("user close")
 	if tr := c.transport(); tr != nil {
 		c.connErr = tr.CloseConn()
 	}
 	c.waitGoroutines()
+}
+
+// drainTimeoutMs 返回 CLOSE 携带的排空预算（毫秒），预先 clamp 到服务端接受的
+// [1s, 30s] 区间。
+func (c *CoreClient) drainTimeoutMs() uint32 {
+	d := c.cfg.DrainTimeout
+	if d <= 0 {
+		d = core.DefaultDrainTimeout
+	}
+	switch {
+	case d < minDrainTimeout:
+		d = minDrainTimeout
+	case d > maxDrainTimeout:
+		d = maxDrainTimeout
+	}
+	return uint32(d / time.Millisecond)
 }
 
 // drain 等待全部已发 seq 终态（计数谓词）或 DrainTimeout。
@@ -610,24 +640,69 @@ func hmacEqual(a, b []byte) bool {
 }
 
 // teardownPhase 是收敛序列的公共尾部（幂等；close 与 fatalTeardown 共用）：
-// 取消 lifecycle → 状态收敛 Closed → 清账本 → 唤醒 drain。连接关闭与
-// goroutine 等待由调用方收尾（close 全量执行；fatalTeardown 即时关闭）。
+// 状态收敛 Closed → 未终态批次逐个上报 unknown 并清账本 → 取消 lifecycle → 唤醒
+// drain。连接关闭与 goroutine 等待由调用方收尾（close 全量执行；fatalTeardown
+// 即时关闭）。
+//
+// 未终态批次 MUST 上报（level [core.LocalResultUnknown]）：连接在终态 RESULT 到达
+// 之前结束（对端关闭、读错误、排空超时），投递结果不可知。此前这里直接清账本，
+// 在途批次无任何通知——应用无从得知哪些 seq 需要重投。
 func (c *CoreClient) teardownPhase(cause string) {
 	// cause 仅作观测：close 路径传 "user close"，fatalTeardown 另在收尾时
 	// 以 Info 级记录。此处置 Debug 保证两条路径的根因都有痕可查。
 	slog.Debug("session teardown", "cause", cause, "session", c.SessionID())
+	// 先上报、后取消 lifecycle：结果 worker 在 lifecycle ctx 取消后进入「排空队列后
+	// 退出」流程，先取消会让随后入队的 unknown 回调无人消费。入队完成后再取消，
+	// worker 的收尾排空会消费完队列里剩余的回调。
+	for _, s := range c.takePending() {
+		slog.Warn("batch outcome unknown at teardown", "seq", s.Seq, "cause", cause,
+			"age", time.Since(s.SentAt).Round(time.Millisecond))
+		c.dispatchResult(resultNotify{
+			seq: s.Seq, level: core.LocalResultUnknown, code: core.CodeUnavailable,
+			correlation: s.Correlation,
+		})
+	}
 	c.lifecycleMu.Lock()
 	cancel := c.lifecycleCancel
 	c.lifecycleMu.Unlock()
 	if cancel != nil {
 		cancel()
 	}
-	c.sm.ForceClosed()
-	if l := c.ledger.Load(); l != nil {
-		l.Reset()
-	}
 	select {
 	case c.drainCh <- struct{}{}:
 	default:
 	}
+}
+
+// takePending 在 sendMu 临界区内完成「状态收敛 Closed → 取走在途 slot → 清账本」。
+// 状态检查与 Consume 同在该临界区内（见 [CoreClient.SendBatch]），保证此后不再
+// 有新的 slot 进入账本——取走的即全部未终态批次。
+func (c *CoreClient) takePending() []*core.OutSlot {
+	c.sendMu.Lock()
+	defer c.sendMu.Unlock()
+	c.sm.ForceClosed()
+	l := c.ledger.Load()
+	if l == nil {
+		return nil
+	}
+	pending := l.PendingSlots()
+	l.Reset()
+	return pending
+}
+
+// PendingSeqs 返回仍在等待终态 RESULT 的 batch seq（升序快照）。握手完成前返回 nil。
+func (c *CoreClient) PendingSeqs() []uint64 {
+	l := c.ledger.Load()
+	if l == nil {
+		return nil
+	}
+	slots := l.PendingSlots()
+	if len(slots) == 0 {
+		return nil
+	}
+	seqs := make([]uint64, 0, len(slots))
+	for _, s := range slots {
+		seqs = append(seqs, s.Seq)
+	}
+	return seqs
 }

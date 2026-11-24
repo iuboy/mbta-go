@@ -24,9 +24,20 @@ type Client struct {
 	mu     sync.RWMutex
 }
 
-// ResultHandler 在服务端对某批次发送 RESULT 终态时被调用：
+// ResultHandler 在服务端对某批次发送 RESULT 时被调用：
 // accepted / durable / rejected / released。seq 与 SendBatch 返回值对应；
-// rejected 时 code 为错误码注册表数字，correlation 透传发送选项携带的关联标识。
+// rejected 时 code 为错误码注册表数字，correlation 为服务端回显的 Batch.correlation。
+//
+// level 取值分两类：
+//   - wire level（corepb.ResultLevel 的枚举名）："RESULT_LEVEL_ACCEPTED" /
+//     "RESULT_LEVEL_DURABLE" / "RESULT_LEVEL_REJECTED" / "RESULT_LEVEL_RELEASED"；
+//   - 本地合成 level（不上 wire，见 core.LocalResultTimeout / LocalResultUnknown）：
+//     "timeout" = RESULT 等待超时；"unknown" = 会话在终态 RESULT 到达之前终结
+//     （对端关闭、读错误、Close 排空超时）。
+//
+// timeout 与 unknown 都不是终态确认：该批次的投递结果不可知，需要可靠性保证的
+// 调用方应按 at-least-once 语义决定是否重投。此前 unknown 不存在——连接中断时
+// 在途批次没有任何通知。
 type ResultHandler func(seq uint64, level string, code uint32, correlation string)
 
 // RedirectHandler 在服务端发送 REDIRECT 帧（S→C 集群重定向到 HA leader）时被调用。
@@ -53,6 +64,7 @@ type versionedClient interface {
 	SetResultHandler(handler ResultHandler)
 	SetRedirectHandler(handler RedirectHandler)
 	SetCommandHandler(handler CommandHandler)
+	PendingSeqs() []uint64
 }
 
 // ClientConfig 是客户端配置。
@@ -275,6 +287,19 @@ func (c *Client) State() string {
 	return c.client.State()
 }
 
+// PendingSeqs 返回仍在等待终态 RESULT 的 batch seq（升序快照）。握手完成前、
+// Close 后均返回 nil。会话终结时未终态的批次改经 ResultHandler 以 "unknown" 上报，
+// 本方法供调用方在连接存续期间主动查询在途情况。
+func (c *Client) PendingSeqs() []uint64 {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.client == nil {
+		return nil
+	}
+	return c.client.PendingSeqs()
+}
+
 // SetResultHandler 注册服务端 RESULT 通知回调。服务端对某批次上报终态时，
 // 以 (seq, level, code, correlation) 调用 handler。
 //
@@ -406,6 +431,7 @@ type versionedCore[C any] interface {
 	SetResultHandler(handler func(seq uint64, level string, code uint32, correlation string))
 	SetRedirectHandler(handler func(ctx context.Context, payload []byte))
 	SetCommandHandler(handler func(ctx context.Context, cmd *corepb.ControlCommand) (corepb.CommandAckCode, string))
+	PendingSeqs() []uint64
 }
 
 // versionWrapper 把任一 binding 客户端适配为 versionedClient——此前 v1/ntls
@@ -432,6 +458,7 @@ func (w *versionWrapper[C]) SetRedirectHandler(handler RedirectHandler) {
 func (w *versionWrapper[C]) SetCommandHandler(handler CommandHandler) {
 	w.client.SetCommandHandler(handler)
 }
+func (w *versionWrapper[C]) PendingSeqs() []uint64 { return w.client.PendingSeqs() }
 
 // —— 客户端选项（函数式选项模式）——
 

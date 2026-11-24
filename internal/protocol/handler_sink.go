@@ -5,7 +5,6 @@ package protocol
 // done 闭包驱动 grant.Settle；SinkDeadline 内未调 → 经同一 done 合成 released。
 
 import (
-	"context"
 	"log/slog"
 	"math"
 	"runtime"
@@ -47,11 +46,13 @@ func (h *CoreHandler) initSinkQueue() {
 }
 
 // enqueueSink 投递 task。返回 false = 队列满/收尾/字节超限（调用方 grant.Settle(released)）。
-func (h *CoreHandler) enqueueSink(ctx context.Context, grant *core.SettleGrant, batch *core.Batch, sb *core.SignalBatch, batchWire []byte, frameBytes int64, durable bool) bool {
+func (h *CoreHandler) enqueueSink(grant *core.SettleGrant, batch *core.Batch, sb *core.SignalBatch, batchWire []byte, frameBytes int64, durable bool) bool {
 	if h.sinkQueue == nil {
-		// 同步模式（测试）：直接调用。
+		// 同步模式（测试）：直接调用。ctx 取 sinkCtx——data 面的处置 ctx 不随连接
+		// 收尾取消（见 [CoreHandler.dataLoop]），同步 handler 的可取消性由 sinkCtx
+		// 的收尾取消承担。
 		ev := h.makeEvent(batch, sb, batchWire)
-		h.callHandler(ctx, ev, h.makeDone(grant, durable))
+		h.callHandler(h.sinkCtx, ev, h.makeDone(grant, durable))
 		return true
 	}
 	select {

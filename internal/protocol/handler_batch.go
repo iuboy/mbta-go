@@ -270,7 +270,7 @@ func (h *CoreHandler) deliver(ctx context.Context, grant *core.SettleGrant, batc
 	}
 
 	durable := h.config.Policy.AckMode == corepb.AckMode_ACK_MODE_DURABLE
-	if !h.enqueueSink(ctx, grant, batch, sb, batchWire, frameBytes, durable) {
+	if !h.enqueueSink(grant, batch, sb, batchWire, frameBytes, durable) {
 		// 队列满/收尾：released（客户端以新 seq 重投）。
 		grant.Settle(send, corepb.ResultLevel_RESULT_LEVEL_RELEASED, core.CodeServerDraining, 1000, frameBytes)
 		h.maybeScheduleFlush()
@@ -298,7 +298,9 @@ func (h *CoreHandler) sendResult(ctx context.Context, r *core.Result) {
 }
 
 // processDatagram 处理不可靠 DGRAM（at-most-once；豁免 credit，令牌桶+并发槽）。
-func (h *CoreHandler) processDatagram(ctx context.Context, payload []byte) {
+// sink handler 以 sinkCtx 调用：它的可取消性由 sink 排空收尾承担，与 data loop 的
+// 接收 ctx 无关（见 [CoreHandler.dataLoop] 的 sendCtx 说明）。
+func (h *CoreHandler) processDatagram(payload []byte) {
 	// Draining 期新 DGRAM 静默丢弃（BATCH 路径回 released 回执，DGRAM 无回执
 	// 通道——at-most-once 语义允许丢弃；与 close 后语义一致）。
 	if h.sm.State() == core.ServerStateDraining {
@@ -323,7 +325,7 @@ func (h *CoreHandler) processDatagram(ctx context.Context, payload []byte) {
 	}
 	if h.config.SinkHandler != nil {
 		ev := h.makeEvent(batch, sb, batchWire)
-		h.callHandler(ctx, ev, func(core.Outcome) {}) // at-most-once：done 无 wire 语义
+		h.callHandler(h.sinkCtx, ev, func(core.Outcome) {}) // at-most-once：done 无 wire 语义
 	}
 }
 

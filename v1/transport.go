@@ -225,9 +225,20 @@ func (l *Listener) Accept(ctx context.Context) (*Conn, error) {
 	}, nil
 }
 
+// StopAccepting 停止接受新连接，不影响已建立的连接——QUIC 的 established
+// connection 与 listener 共享同一 UDP socket，此方法只关闭 listener 的接收侧。
+// 停机排空顺序依赖它：在途批次的最终回执发出之后才允许 [Listener.Close]
+// （后者关闭共享的 UDP socket）。
+func (l *Listener) StopAccepting() error {
+	return l.listener.Close()
+}
+
 // Close 关闭 listener 并释放底层 UDP socket（quic.Listener.Close 不关
 // PacketConn，端口释放依赖此处显式关闭）。两层关闭错误合并返回——丢弃
 // QUIC 层错误会让调用方误判完全释放。
+//
+// 注意：这会关闭该端口下的全部连接。优雅停机 MUST 先经 [Listener.StopAccepting]
+// 等待在途连接收尾，最后才调用本方法（顺序由 binding.Server.Run 编排）。
 func (l *Listener) Close() error {
 	// quic.Listener.Close 不会关闭底层 PacketConn，需显式关闭 UDP socket 以释放端口。
 	return errors.Join(l.listener.Close(), l.conn.Close())

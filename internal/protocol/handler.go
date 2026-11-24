@@ -7,6 +7,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"errors"
 	"fmt"
 	"log/slog"
 	"reflect"
@@ -35,7 +36,20 @@ const (
 
 	defaultSinkQueueSize     = 256
 	defaultSinkQueueMaxBytes = int64(32 << 20)
+
+	// defaultDataDrainTimeout 是 CLOSE 未声明排空预算时的 data / sink 排空上限。
+	defaultDataDrainTimeout = 5 * time.Second
+
+	// dataQuietWindow 是 data 面静默判定在「未达到传输层静默条件」时的兜底窗口：
+	// 这段时间内 data 面无任何进展即视为静默。它只为不发 FIN 的旧客户端 / 非本库
+	// 客户端准备（QUIC 上 [DataQuiescer] 因缺少 FIN 恒报未静默）；本库客户端先结束
+	// data stream 再发 CLOSE，正常路径在毫秒内达到静默，不落入该窗口。
+	dataQuietWindow = 200 * time.Millisecond
 )
+
+// preAuthHandshakeTimeout 是握手总时限的缺省值：从连接进入到 HELLO 处理完成的
+// 上限（HandlerConfig.PreAuthHandshakeTimeout ≤ 0 时采用）。
+const preAuthHandshakeTimeout = 30 * time.Second
 
 // EpochAllocator 按 agent 单调分配连接纪元（服务端级共享；r2 审查裁决：
 // epoch 必须服务端分配，否则票据丢失后 agent 被围栏死锁）。
@@ -72,6 +86,12 @@ type HandlerConfig struct {
 	// Zdict 是 zstd_dict 字典 codec（构造期从 Policy 注册；nil=未配置）。
 	Zdict    *core.ZstdDictCodec
 	Commands *CommandRegistry
+
+	// PreAuthHandshakeTimeout 是握手总时限：从连接进入到 HELLO 处理完成的上限，
+	// 到点即以错误结束连接。transport 的 pre-auth 逐帧读超时只约束「静默」——持续
+	// 发送无害帧或反复重试 HELLO 的未认证对端若无总时限，可无限占用并发槽位
+	// （spec §9.3）。≤0 取缺省 30s；认证完成后连接不再受本时限约束。
+	PreAuthHandshakeTimeout time.Duration
 }
 
 // CoreHandler 是服务端协议状态机核心。
@@ -107,6 +127,10 @@ type CoreHandler struct {
 	dataWG         sync.WaitGroup
 	batchSem       chan struct{}
 	cancelDataLoop context.CancelFunc
+	// dataInflight 统计已被 dataLoop 取走、尚未完成准入处置的帧数；dataProgress 在
+	// 处置完成时发出进度信号。二者供 waitDataQuiescent 判定 data 面静默。
+	dataInflight atomic.Int64
+	dataProgress chan struct{}
 
 	// sink 队列（继承 v1 加固：双限界/排空超时/panic 契约）。
 	sinkStart       sync.Once // 懒启动 sink worker（首个成功入队触发）
@@ -120,6 +144,9 @@ type CoreHandler struct {
 	closeTimeout time.Duration
 
 	sinkCtx context.Context
+	// connCtx 是 Handle 的连接 ctx（readContext 的认证后分支用；Handle 入口赋值，
+	// 此后只读——controlLoop 的生命周期严格处于 Handle 之内）。
+	connCtx context.Context
 }
 
 // NewCoreHandler 创建 handler。
@@ -144,15 +171,19 @@ func NewCoreHandler(tr Transport, cfg HandlerConfig) *CoreHandler {
 		}
 	}
 	cfg.Zdict = zdict
+	if cfg.PreAuthHandshakeTimeout <= 0 {
+		cfg.PreAuthHandshakeTimeout = preAuthHandshakeTimeout
+	}
 	h := &CoreHandler{
-		tr:          tr,
-		config:      cfg,
-		sm:          core.NewServerMachine(),
-		metrics:     cfg.Metrics,
-		batchSem:    make(chan struct{}, sem),
-		credit:      core.NewCreditManager(int64(cfg.Policy.InitialCreditBatches), int64(cfg.Policy.InitialCreditBytes), 256),
-		dgramTokens: make(chan struct{}, dgramConcurrencySlots),
-		dgramRate:   cfg.Policy.DatagramRateBytes,
+		tr:           tr,
+		config:       cfg,
+		sm:           core.NewServerMachine(),
+		metrics:      cfg.Metrics,
+		batchSem:     make(chan struct{}, sem),
+		credit:       core.NewCreditManager(int64(cfg.Policy.InitialCreditBatches), int64(cfg.Policy.InitialCreditBytes), 256),
+		dgramTokens:  make(chan struct{}, dgramConcurrencySlots),
+		dgramRate:    cfg.Policy.DatagramRateBytes,
+		dataProgress: make(chan struct{}, 1),
 	}
 	h.sinkDeadline = cfg.SinkDeadline
 	if h.sinkDeadline == 0 {
@@ -164,6 +195,7 @@ func NewCoreHandler(tr Transport, cfg HandlerConfig) *CoreHandler {
 
 // Handle 运行连接生命周期。
 func (h *CoreHandler) Handle(ctx context.Context) error {
+	h.connCtx = ctx
 	sinkCtx, sinkCancel := context.WithCancel(ctx)
 	h.sinkCtx = sinkCtx
 	defer sinkCancel()
@@ -192,7 +224,7 @@ func (h *CoreHandler) Handle(ctx context.Context) error {
 	// data drain（有界）。
 	drainTimeout := h.closeTimeout
 	if drainTimeout == 0 {
-		drainTimeout = 5 * time.Second
+		drainTimeout = defaultDataDrainTimeout
 	}
 	if h.cancelDataLoop != nil {
 		h.cancelDataLoop()
@@ -249,66 +281,96 @@ func (h *CoreHandler) controlLoop(ctx context.Context) error {
 	defer close(reapStop)
 	go h.reaper(ctx, reapStop)
 
+	// 握手总时限：认证通过前的控制帧读取受 PreAuthHandshakeTimeout 约束。transport
+	// 的 pre-auth 逐帧读超时只约束「静默」——持续发送无害帧或反复重试 HELLO 的
+	// 未认证对端若无总时限，可无限占用并发槽位（spec §9.3）。认证后切回连接 ctx，
+	// 长连接不受本时限约束。
+	handshakeCtx, cancelHandshake := context.WithTimeout(ctx, h.config.PreAuthHandshakeTimeout)
+	defer cancelHandshake()
+
 	for {
-		f, err := h.tr.RecvControlFrame(ctx)
+		f, err := h.tr.RecvControlFrame(h.readContext(handshakeCtx))
 		if err != nil {
+			if errors.Is(err, context.DeadlineExceeded) && !h.authed.Load() {
+				slog.Debug("pre-auth handshake deadline exceeded; closing connection")
+			}
 			return core.WrapError(core.ErrCodeProtocolError, "read control frame", err)
 		}
-		switch f.Header.Type {
-		case core.TypeHello:
-			if h.sm.State() != core.ServerStateHandshaking {
-				h.sendNak(ctx, core.CodeBadHandshakeMessage, false, 0)
-				return core.NewError(core.ErrCodeBadHandshake, "HELLO after handshake")
-			}
-			if err := h.handleHello(ctx, f.Payload); err != nil {
-				return err
-			}
-			if h.sm.State() == core.ServerStateReady {
-				h.dataOnce.Do(func() {
-					dataCtx, cancel := context.WithCancel(ctx)
-					h.cancelDataLoop = cancel
-					h.dataWG.Add(1)
-					go func() {
-						defer h.dataWG.Done()
-						defer func() {
-							if r := recover(); r != nil {
-								slog.Warn("dataLoop panicked", "panic", r)
-							}
-						}()
-						h.dataLoop(dataCtx)
-					}()
-				})
-			}
-		case core.TypePing:
-			h.handlePing(ctx, f.Payload)
-		case core.TypeCommandAck:
-			var ack corepb.ControlCommandAck
-			if err := core.Decode(f.Payload, &ack); err != nil {
-				slog.Warn("decode command ack failed", "error", err)
-			} else {
-				// agentID 取自本连接：ACK 按下发维度 (agentID, commandId) 精确
-				// resolve，跨 agent 同 ID 命令不串线。
-				h.resolveAck(h.getAgentID(), &ack)
-			}
-		case core.TypeClose:
-			h.handleClose(f.Payload)
-			return nil
-		case core.TypeAbort:
-			slog.Info("client aborted", "session", string(h.getSessionID()))
-			return nil
-		default:
-			// 类型错域：data 域帧（0x80+，QUIC 恶意客户端可在 control 流上发送）
-			// 属协议违规，按 spec §7.2 以 protocol_error 拆连——此前静默跳过会
-			// 让已认证对端以垃圾帧+心跳无限期占用连接槽。未知 control 类型
-			// （0x00-0x7F 未注册）仍按 spec §12.1 前向兼容跳过。
-			if core.IsDataType(f.Header.Type) {
-				h.abort(ctx, core.CodeProtocolError,
-					fmt.Sprintf("data-domain frame 0x%02x on control channel", f.Header.Type))
-				return core.NewError(core.ErrCodeProtocolError, "data-domain frame on control channel")
-			}
-			slog.Debug("unknown control frame type; skipping", "type", f.Header.Type)
+		// CLOSE/ABORT 的返回值直接决定连接收尾；其余帧继续循环。
+		done, err := h.handleControlFrame(ctx, f)
+		if done || err != nil {
+			return err
 		}
 	}
+}
+
+// handleControlFrame 分发单个控制帧。done=true 表示连接就此收尾（err 为收尾原因，
+// nil = 正常关闭）。
+func (h *CoreHandler) handleControlFrame(ctx context.Context, f core.Frame) (bool, error) {
+	switch f.Header.Type {
+	case core.TypeHello:
+		if h.sm.State() != core.ServerStateHandshaking {
+			h.sendNak(ctx, core.CodeBadHandshakeMessage, false, 0)
+			return true, core.NewError(core.ErrCodeBadHandshake, "HELLO after handshake")
+		}
+		if err := h.handleHello(ctx, f.Payload); err != nil {
+			return true, err
+		}
+		if h.sm.State() == core.ServerStateReady {
+			h.dataOnce.Do(func() {
+				dataCtx, cancel := context.WithCancel(ctx)
+				h.cancelDataLoop = cancel
+				h.dataWG.Add(1)
+				go func() {
+					defer h.dataWG.Done()
+					defer func() {
+						if r := recover(); r != nil {
+							slog.Warn("dataLoop panicked", "panic", r)
+						}
+					}()
+					h.dataLoop(dataCtx)
+				}()
+			})
+		}
+	case core.TypePing:
+		h.handlePing(ctx, f.Payload)
+	case core.TypeCommandAck:
+		var ack corepb.ControlCommandAck
+		if err := core.Decode(f.Payload, &ack); err != nil {
+			slog.Warn("decode command ack failed", "error", err)
+		} else {
+			// agentID 取自本连接：ACK 按下发维度 (agentID, commandId) 精确
+			// resolve，跨 agent 同 ID 命令不串线。
+			h.resolveAck(h.getAgentID(), &ack)
+		}
+	case core.TypeClose:
+		h.handleClose(ctx, f.Payload)
+		return true, nil
+	case core.TypeAbort:
+		slog.Info("client aborted", "session", string(h.getSessionID()))
+		return true, nil
+	default:
+		// 类型错域：data 域帧（0x80+，QUIC 恶意客户端可在 control 流上发送）
+		// 属协议违规，按 spec §7.2 以 protocol_error 拆连——此前静默跳过会
+		// 让已认证对端以垃圾帧+心跳无限期占用连接槽。未知 control 类型
+		// （0x00-0x7F 未注册）仍按 spec §12.1 前向兼容跳过。
+		if core.IsDataType(f.Header.Type) {
+			h.abort(ctx, core.CodeProtocolError,
+				fmt.Sprintf("data-domain frame 0x%02x on control channel", f.Header.Type))
+			return true, core.NewError(core.ErrCodeProtocolError, "data-domain frame on control channel")
+		}
+		slog.Debug("unknown control frame type; skipping", "type", f.Header.Type)
+	}
+	return false, nil
+}
+
+// readContext 返回当前控制帧读取应使用的 ctx：认证通过前受握手总时限约束
+// （handshakeCtx），认证后切回连接 ctx——长连接不受握手时限约束。
+func (h *CoreHandler) readContext(handshakeCtx context.Context) context.Context {
+	if h.authed.Load() {
+		return h.connCtx
+	}
+	return handshakeCtx
 }
 
 // helloNakCode 将 HELLO 结构校验失败映射为 NAK 错误码：可精确归因的码
@@ -674,8 +736,13 @@ func (h *CoreHandler) handlePing(ctx context.Context, payload []byte) {
 	}
 }
 
-// handleClose 处理 CLOSE：clamp drain 超时 [1s, 30s]。
-func (h *CoreHandler) handleClose(payload []byte) {
+// handleClose 处理 CLOSE：clamp drain 超时 [1s, 30s] → 等 data 面静默 → 进入 Draining。
+//
+// 进入 Draining 之前 MUST 先等 data 面静默（[CoreHandler.waitDataQuiescent]）：
+// CLOSE 先于 BATCH 被处理是常态交错（QUIC 上两者走不同 stream，TCP 上控制路径快于
+// 数据路径）。一旦先进入 Draining，先于 CLOSE 到达的 BATCH 会被当作「排空期新 seq」
+// 释放，或随 data loop 退出被直接遗弃——「发完即 Close」的批次就这样丢失。
+func (h *CoreHandler) handleClose(ctx context.Context, payload []byte) {
 	var c core.CloseMsg
 	if derr := core.Decode(payload, &c); derr != nil {
 		slog.Warn("failed to decode close", "error", derr)
@@ -690,9 +757,79 @@ func (h *CoreHandler) handleClose(payload []byte) {
 		}
 		h.closeTimeout = d
 	}
-	// Ready→Draining：显式进入排空态（此后新 seq → released(server_draining)）。
+	// 握手完成前到达的 CLOSE 没有数据面可排（data loop 尚未启动）。
+	if h.sm.State() == core.ServerStateReady {
+		h.waitDataQuiescent(ctx)
+	}
+	// Ready→Draining：显式进入排空态（此后到达的新 seq → released(server_draining)）。
 	if err := h.sm.Transition(core.ServerStateDraining); err != nil {
 		slog.Debug("draining transition skipped", "error", err)
+	}
+}
+
+// waitDataQuiescent 等待 data 面静默：先于 CLOSE 到达的 BATCH 全部完成准入处置。
+//
+// 静默判定 = 没有「已取走、未处置完」的帧，且传输层的 data 逻辑通道见底
+// （[DataQuiescer]；transport 未实现时视为见底）。有界：预算取 CLOSE 声明的排空
+// 预算（缺省 [defaultDataDrainTimeout]），另设 [dataQuietWindow] 静默窗口兜底——
+// 任一到点即放行，排空不会被卡死的 sink 或不发 FIN 的对端拖住。
+func (h *CoreHandler) waitDataQuiescent(ctx context.Context) {
+	if h.dataQuiescent() {
+		return
+	}
+	budget := h.closeTimeout
+	if budget <= 0 {
+		budget = defaultDataDrainTimeout
+	}
+	slog.Debug("CLOSE arrived before the data plane quiesced; draining data backlog",
+		"inflight", h.dataInflight.Load())
+	deadline := time.NewTimer(budget)
+	defer deadline.Stop()
+	quiet := time.NewTimer(dataQuietWindow)
+	defer quiet.Stop()
+	for {
+		if h.dataQuiescent() {
+			return
+		}
+		select {
+		case <-h.dataProgress:
+			// data 面有进展：重新计时静默窗口。
+			if !quiet.Stop() {
+				select {
+				case <-quiet.C:
+				default:
+				}
+			}
+			quiet.Reset(dataQuietWindow)
+		case <-quiet.C:
+			slog.Debug("data plane quiet window elapsed; proceeding to drain",
+				"inflight", h.dataInflight.Load())
+			return
+		case <-deadline.C:
+			slog.Warn("data plane did not quiesce within the close budget; proceeding to drain",
+				"inflight", h.dataInflight.Load())
+			return
+		case <-ctx.Done():
+			return
+		}
+	}
+}
+
+// dataQuiescent 报告 data 面是否静默（见 [CoreHandler.waitDataQuiescent]）。
+func (h *CoreHandler) dataQuiescent() bool {
+	if h.dataInflight.Load() != 0 {
+		return false
+	}
+	q, ok := h.tr.(DataQuiescer)
+	return !ok || q.DataQuiescent()
+}
+
+// noteDataProgress 在一帧完成准入处置后递减在途计数并发出进度信号。
+func (h *CoreHandler) noteDataProgress() {
+	h.dataInflight.Add(-1)
+	select {
+	case h.dataProgress <- struct{}{}:
+	default:
 	}
 }
 
@@ -709,7 +846,13 @@ func (h *CoreHandler) sendNak(ctx context.Context, code uint32, retryable bool, 
 }
 
 // dataLoop 读数据帧并发处理（batchSem 限流；DGRAM 走并发槽 + 令牌桶）。
+//
+// 处置 ctx（sendCtx）与接收 ctx 分离：data loop 因连接收尾被取消后，已取走的帧
+// 仍须把 RESULT 写出去——沿用已取消的 ctx 会让 transport 的 SendFrame 直接失败，
+// 收尾期在途批次的回执被静默丢弃。sendCtx 不随 data loop 取消；卡死的写由
+// transport 的写超时与 Handle 收尾的 Close 兜底，等待上界是 Handle 的 data 排空预算。
 func (h *CoreHandler) dataLoop(ctx context.Context) {
+	sendCtx := context.WithoutCancel(ctx)
 	for {
 		f, err := h.tr.RecvDataFrame(ctx)
 		if err != nil {
@@ -718,23 +861,25 @@ func (h *CoreHandler) dataLoop(ctx context.Context) {
 		}
 		switch f.Header.Type {
 		case core.TypeBatch:
+			h.dataInflight.Add(1)
 			select {
 			case h.batchSem <- struct{}{}:
 				h.dataWG.Add(1)
 				go func(pf core.Frame) {
-					defer func() { <-h.batchSem; h.dataWG.Done() }()
+					defer func() { <-h.batchSem; h.dataWG.Done(); h.noteDataProgress() }()
 					defer func() {
 						if r := recover(); r != nil {
 							slog.Warn("processBatch panicked", "panic", r)
 						}
 					}()
-					h.processBatch(ctx, pf.Payload)
+					h.processBatch(sendCtx, pf.Payload)
 				}(f)
 			default:
 				// 并发满：grant 化直拒——占位+扣额度+Settle(released) 原子完成，
 				// credit 守恒与终态环记录不可漏（历史缺陷：直发 RESULT 不经 terminal，
 				// 客户端额度单向泄漏）。
-				h.rejectAtCapacity(ctx, f.Payload)
+				h.rejectAtCapacity(sendCtx, f.Payload)
+				h.noteDataProgress()
 			}
 		case core.TypeDgram:
 			select {
@@ -747,7 +892,7 @@ func (h *CoreHandler) dataLoop(ctx context.Context) {
 							slog.Warn("processDatagram panicked", "panic", r)
 						}
 					}()
-					h.processDatagram(ctx, pf.Payload)
+					h.processDatagram(pf.Payload)
 				}(f)
 			default:
 				slog.Debug("datagram dropped: concurrency slots full")
@@ -756,7 +901,7 @@ func (h *CoreHandler) dataLoop(ctx context.Context) {
 			// 类型错域（与 controlLoop default 对称）：control 域帧出现在数据通道
 			// 按 protocol_error 拆连；未知 data 类型（0x80+ 未注册）按 §12.1 跳过。
 			if core.IsControlType(f.Header.Type) {
-				h.abort(ctx, core.CodeProtocolError,
+				h.abort(sendCtx, core.CodeProtocolError,
 					fmt.Sprintf("control-domain frame 0x%02x on data channel", f.Header.Type))
 				return
 			}

@@ -7,6 +7,7 @@ import (
 	"net"
 	"sync"
 	"sync/atomic"
+	"time"
 
 	"github.com/iuboy/mbta-go/internal/protocol"
 )
@@ -44,6 +45,18 @@ type Server[L, C any] struct {
 	startingChanged *sync.Cond
 	connSem         chan struct{}
 	hcfg            HandlerConfig
+	// handlers 追踪在途连接的处理 goroutine（AcceptLoop 注入），供停机排空等待。
+	handlers sync.WaitGroup
+	// handlersActive 是在途连接处理 goroutine 数（超时日志的 pending 观测用）。
+	handlersActive atomic.Int64
+	// spec 是当前 Run 的闭包集（Run 进入 running 时登记；shutdown 需要）。仅由持
+	// s.mu 的路径读写。
+	spec *RunSpec[L, C]
+	// shutdownOnce / shutdownDone 编排停机序列的单次执行与完成信号（并发 Close
+	// 与 Run 退出路径共用，见 runShutdown/awaitShutdown）。shutdownDone 在 s.mu
+	// 下关闭——读方持 RLock 取快照后在锁外等待。
+	shutdownOnce sync.Once
+	shutdownDone chan struct{}
 }
 
 // runState 取值。
@@ -82,6 +95,39 @@ type RunSpec[L, C any] struct {
 	AddrOf func(l L) net.Addr
 	// CloseListener 关闭 listener（Close() 与 ctx-cancel 都用）。
 	CloseListener func(l L) error
+	// StopAccepting 可选：只停止接受新连接、不影响已建立连接（v1 的 QUIC
+	// listener 在 [v1.Listener.Close] 之前必须先走它——其 Close 会一并关闭全部
+	// 连接共用的 UDP socket，先关会把在途批次的最终回执连同 socket 一起丢掉）。
+	// nil = 该 binding 的 CloseListener 本身已满足（TCP 系：关 listener 不影响
+	// 已 accept 的连接）。
+	StopAccepting func(l L) error
+}
+
+// shutdown 是「停止接受 → 等待在途连接排空 → 关闭 listener」的唯一编排（Run 的
+// 退出路径与 Close 共用，spec 提供两个闭包；由 runState 的 CAS 保证只执行一次）。
+//
+// 顺序不可换：v1 的 CloseListener 会关闭全部连接共用的 UDP socket——必须等在途
+// 连接把最终回执发完才能释放它。等待有界（DefaultShutdownDrainTimeout，须覆盖单
+// 连接收尾的最坏路径）；超时的连接按各自传输语义放弃（QUIC idle timeout / TCP
+// read deadline 兜底收敛）。
+//
+// 返回 listener 与关闭错误（nil listener = Run 从未成功 Listen，无可关闭）。
+func (s *Server[L, C]) shutdown(spec *RunSpec[L, C]) error {
+	l := s.listener
+	if spec.StopAccepting != nil {
+		if err := spec.StopAccepting(l); err != nil {
+			slog.Debug("stop accepting", "error", err)
+		}
+	}
+	handlersDone := make(chan struct{})
+	go func() { s.handlers.Wait(); close(handlersDone) }()
+	select {
+	case <-handlersDone:
+	case <-time.After(DefaultShutdownDrainTimeout):
+		slog.Warn("in-flight connections did not finish within the shutdown drain timeout",
+			"pending", s.handlersActive.Load(), "timeout", DefaultShutdownDrainTimeout)
+	}
+	return spec.CloseListener(l)
 }
 
 // Run 启动 listener 并驱动 AcceptLoop，直到 ctx 取消。阻塞返回。
@@ -105,6 +151,7 @@ func (s *Server[L, C]) Run(ctx context.Context, spec RunSpec[L, C]) error {
 		s.mu.Unlock()
 		return errors.New("binding.Server.Run: already running")
 	}
+	s.spec = &spec // shutdown（含并发 Close）需要闭包集
 	myGen := s.runGen.Add(1)
 	s.startingChanged.Broadcast()
 	s.mu.Unlock()
@@ -132,29 +179,31 @@ func (s *Server[L, C]) Run(ctx context.Context, spec RunSpec[L, C]) error {
 	// 否则 Addr() 可能读到 starting 态返回空串、Close() CAS 失败导致 listener 泄漏。
 	s.mu.Lock()
 	s.listener = l
+	s.shutdownDone = make(chan struct{}) // shutdown 编排的完成信号（见 runShutdown）
 	s.runState.Store(runStateRunning)
 	s.startingChanged.Broadcast()
 	s.mu.Unlock()
 	slog.Info("MBTA server listening", "addr", spec.AddrOf(l))
 
-	// ctx 取消时关闭 listener：被 Accept 阻塞的循环因此解除并退出。
-	// 监听器 Close 幂等，与 Server.Close 并发调用安全。
-	// done channel 让此 goroutine 在 Run 返回后也退出，即便调用方忘记取消 ctx。
+	// ctx 取消 → 停止接受新连接（不影响已建立的连接）：被 Accept 阻塞的循环因此
+	// 解除并退出。listener 本身的关闭由 shutdown 编排（先排空再释放）——done
+	// channel 让此 goroutine 在 Run 返回后也退出，即便调用方忘记取消 ctx。
 	done := make(chan struct{})
 	go func() {
 		select {
 		case <-ctx.Done():
 		case <-done:
-			// Run 已返回，但 ctx.Done 同时就绪时 select 可能恰好选中 done（随机）。
-			// 此时若不关闭，Run 的 defer 已把状态回置 stopped，Close() 的 CAS 会失败
-			// 跳过关闭——listener fd 泄漏。ctx 已取消时仍需关闭。
-			if ctx.Err() == nil {
-				return
-			}
+			return // Run 已返回：shutdown 由退出路径或 Close 执行
 		}
+		if spec.StopAccepting != nil {
+			if err := spec.StopAccepting(l); err != nil {
+				slog.Debug("stop accepting on ctx cancel", "error", err)
+			}
+			return
+		}
+		// 未提供 StopAccepting 的 binding（TCP 系）：关 listener 不影响已 accept
+		// 的连接，Accept 循环由此解除。
 		if err := spec.CloseListener(l); err != nil {
-			// 关闭失败须留痕：此路径是防 listener fd 泄漏的兜底，静默吞错会让
-			// 泄漏无从排查（Close 的返回错误另经调用方通道上报）。
 			slog.Debug("close listener on ctx cancel", "error", err)
 		}
 	}()
@@ -165,11 +214,50 @@ func (s *Server[L, C]) Run(ctx context.Context, spec RunSpec[L, C]) error {
 		spec.NewTransport,
 		spec.CloseConn,
 		s.hcfg,
+		&s.handlers, &s.handlersActive,
 	)
+
+	// 退出路径的排空 + listener 释放：只有 CAS 的赢家执行 shutdown；输家（并发
+	// Close）经 shutdownDone 等待同一编排完成（见 Close）。
+	if s.runState.CompareAndSwap(runStateRunning, runStateStopped) {
+		s.runShutdown(func() {
+			if err := s.shutdown(&spec); err != nil {
+				slog.Debug("close listener", "error", err)
+			}
+		})
+	} else {
+		s.awaitShutdown()
+	}
 	return nil
 }
 
-// Addr 返回监听地址（Start 成功后有效；启动前返回空串）。读多写少，读锁即可。
+// runShutdown 异步执行 once 并广播 shutdownDone：shutdown 可能耗满排空预算，
+// 不能在持锁路径上同步执行。
+func (s *Server[L, C]) runShutdown(once func()) {
+	s.shutdownOnce.Do(func() {
+		go func() {
+			defer func() {
+				s.mu.Lock()
+				close(s.shutdownDone)
+				s.startingChanged.Broadcast()
+				s.mu.Unlock()
+			}()
+			once()
+		}()
+	})
+}
+
+// awaitShutdown 等待 shutdown 编排完成（无论由哪条路径发起）。shutdown 尚未发起
+// （Run 从未成功 Listen / 已被上一代收尾）时立即返回。
+func (s *Server[L, C]) awaitShutdown() {
+	s.mu.RLock()
+	done := s.shutdownDone
+	s.mu.RUnlock()
+	if done == nil {
+		return
+	}
+	<-done
+}
 func (s *Server[L, C]) Addr(addrOf func(l L) net.Addr) string {
 	s.mu.RLock()
 	defer s.mu.RUnlock()
@@ -186,9 +274,10 @@ func (s *Server[L, C]) Addr(addrOf func(l L) net.Addr) string {
 
 // Close 关闭 listener（幂等：多次调用安全）。
 //
-// 用 CAS running→stopped 保证只有一个 Close 实际关闭 listener；并发 Close 或
-// 在 stopped 态调用直接返回 nil。Run 的 defer 也会 CAS running→stopped，与
-// Close 互斥（任一先执行完成关闭，另一者看到 stopped 返回 nil）。
+// 走与 Run 退出路径相同的 shutdown 编排（停止接受 → 等待在途连接排空 → 关闭
+// listener）：并发路径由 runState CAS 仲裁，只有抢到 running→stopped 的一方发起；
+// 输家等待同一编排完成——「Close 返回」因此等价于「在途连接已收尾、监听资源已
+// 释放」，调用方在 Close 返回后退出进程不会丢失回执。
 //
 // starting 态（Run 已进入但 listener 未就绪）：等待 Run 收敛到 running 或
 // stopped 后再执行关闭——此前此态直接返回 nil 且不阻止 Run 继续监听，
@@ -197,13 +286,28 @@ func (s *Server[L, C]) Addr(addrOf func(l L) net.Addr) string {
 // Close 将随之等待。
 func (s *Server[L, C]) Close(closeListener func(l L) error) error {
 	s.mu.Lock()
-	defer s.mu.Unlock()
 	for s.runState.Load() == runStateStarting {
 		s.startingChanged.Wait()
 	}
+	spec := s.spec
 	if !s.runState.CompareAndSwap(runStateRunning, runStateStopped) {
-		// stopped 态：listener 未就绪或已被关闭（含 Run defer 已收敛），幂等返回 nil。
+		// stopped 态：Run 退出路径已发起（或已完成）shutdown，等待其完成——
+		// 本方法的契约是「返回即在途连接已收尾」。
+		s.mu.Unlock()
+		s.awaitShutdown()
 		return nil
 	}
+	s.mu.Unlock()
+	if spec != nil {
+		// Run 已成功进入 running：走完整编排（排空在途连接后再关）。
+		s.runShutdown(func() {
+			if err := s.shutdown(spec); err != nil {
+				slog.Debug("close listener", "error", err)
+			}
+		})
+		s.awaitShutdown()
+		return nil
+	}
+	// Run 尚未登记闭包集（理论不可达——running 态必然已过 Listen）：退化为直接关闭。
 	return closeListener(s.listener)
 }

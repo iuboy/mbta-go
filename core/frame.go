@@ -145,13 +145,13 @@ type FrameLimits struct {
 	MaxFrameBytes uint64
 }
 
-// Read 读取并校验单个帧。
-//
-// 接收端 MUST（继承 v1 加固资产）：
-//   - 长度上限校验先于分配（防声明式 varint 长度直接 OOM）；
+// readFrame 是帧读取的单一实现：所有导出变体（Read / ReadWithLimit /
+// ReadFrameCtxLimit / ReadCtxLimit）最终收敛到它。接收端 MUST（继承 v1 加固资产）：
+//   - 长度上限校验先于分配（防声明式 varint 长度直接 OOM）——上限由 limFor 在读完
+//     length 之后、分配之前解析；
 //   - varint 非最短编码拒绝；
 //   - payload 短读时按实际 n drain 剩余字节维持帧边界。
-func Read(r io.Reader, lim FrameLimits) (Frame, error) {
+func readFrame(r io.Reader, limFor func(length uint64) FrameLimits) (Frame, error) {
 	var hdr [FixedHeaderSz]byte
 	if _, err := io.ReadFull(r, hdr[:]); err != nil {
 		return Frame{}, WrapError(ErrCodeProtocol, "read header", err)
@@ -165,7 +165,7 @@ func Read(r io.Reader, lim FrameLimits) (Frame, error) {
 	if err != nil {
 		return Frame{}, WrapError(ErrCodeProtocol, "read length", err)
 	}
-	maxLen := lim.MaxFrameBytes
+	maxLen := limFor(length).MaxFrameBytes
 	if maxLen == 0 {
 		maxLen = MaxFrameBytes
 	}
@@ -188,6 +188,67 @@ func Read(r io.Reader, lim FrameLimits) (Frame, error) {
 		Header:  Header{Flags: flags, Type: typ, Length: length},
 		Payload: payload,
 	}, nil
+}
+
+// Read 读取并校验单个帧。
+//
+// 接收端 MUST（继承 v1 加固资产）：
+//   - 长度上限校验先于分配（防声明式 varint 长度直接 OOM）；
+//   - varint 非最短编码拒绝；
+//   - payload 短读时按实际 n drain 剩余字节维持帧边界。
+func Read(r io.Reader, lim FrameLimits) (Frame, error) {
+	return ReadWithLimit(r, func(uint64) FrameLimits { return lim })
+}
+
+// ReadWithLimit 是 [Read] 的上限延迟解析变体：帧上限在读完 length 之后、分配之前
+// 由 limFor 按该帧的声明长度解析，其余校验与 Read 完全一致。
+//
+// binding 据此以「帧到达时刻」的认证状态选上限（认证前取握手帧上限）：读循环的
+// 一次迭代可能跨越认证时刻——阻塞读开始于认证前、返回于认证后，若在迭代开始时
+// 取上限快照，认证后到达的首个大帧会被误判超限而拆连。
+func ReadWithLimit(r io.Reader, limFor func(length uint64) FrameLimits) (Frame, error) {
+	return readFrame(r, limFor)
+}
+
+// ReadCtxLimit 是 [ReadWithLimit] 的 ctx 感知变体：watcher 把 ctx.Done 翻译成已到期
+// deadline 立即唤醒阻塞读（join 保证 watcher 退出后才恢复 deadline，避免竞态污染
+// 下一次读）。服务端 data 读路径用此变体——data 读 goroutine 若对连接收尾无感，
+// dataWG 等待会把 Handle 收尾（sink 排空、最终回执下发）拖到 QUIC 空闲超时。
+func ReadCtxLimit(ctx context.Context, r DeadlineReader, limFor func(length uint64) FrameLimits) (Frame, error) {
+	if err := ctx.Err(); err != nil {
+		return Frame{}, err
+	}
+	dl, ok := ctx.Deadline()
+	if !ok {
+		dl = time.Now().Add(DefaultReadTimeout)
+	}
+	if err := r.SetReadDeadline(dl); err != nil {
+		return Frame{}, WrapError(ErrCodeStream, "set read deadline", err)
+	}
+	if done := ctx.Done(); done != nil {
+		stop := make(chan struct{})
+		watcherDone := make(chan struct{})
+		go func() {
+			defer close(watcherDone)
+			select {
+			case <-done:
+				_ = r.SetReadDeadline(time.Now())
+			case <-stop:
+			}
+		}()
+		defer func() {
+			close(stop)
+			<-watcherDone
+			_ = r.SetReadDeadline(time.Time{})
+		}()
+	} else {
+		defer func() { _ = r.SetReadDeadline(time.Time{}) }()
+	}
+	f, err := readFrame(r, limFor)
+	if err != nil && ctx.Err() != nil {
+		return Frame{}, ctx.Err()
+	}
+	return f, err
 }
 
 // putVarint 编码 varint 到调用方提供的 buffer（零分配）。

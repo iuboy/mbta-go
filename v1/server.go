@@ -110,6 +110,7 @@ func (s *Server) Start(ctx context.Context) error {
 		CloseConn:     func(c *Conn) { _ = c.CloseWithError(1, "transport setup failure") },
 		AddrOf:        func(l *Listener) net.Addr { return l.Addr() },
 		CloseListener: func(l *Listener) error { return l.Close() },
+		StopAccepting: func(l *Listener) error { return l.StopAccepting() },
 	})
 }
 

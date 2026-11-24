@@ -110,6 +110,31 @@ type FrameLimitSetter interface {
 	SetFrameLimit(maxBytes uint64)
 }
 
+// DataQuiescer 是服务端 Transport 的可选接口：报告 data 逻辑通道是否已见底——
+// 已到达的 data 帧全部被 dataLoop 取走。CoreHandler 在处理 CLOSE 之前据此等待
+// data 面静默（见 [CoreHandler.waitDataQuiescent]），保证先于 CLOSE 到达的 BATCH
+// 不会因过早进入 Draining 被释放、或随 data loop 退出被遗弃。
+//
+// binding 语义：
+//   - TCP 系（单字节流，读循环按到达序分流）：controlLoop 取到 CLOSE 时，先于它
+//     到达的 data 帧必然已入队，故 data 通道见底即静默；
+//   - QUIC（data 帧与 CLOSE 走不同 stream，没有到达序）：静默 = data 通道见底且
+//     所有 data stream 均已收到 FIN。客户端 MUST 先结束 data stream 再发 CLOSE
+//     （[DataCloser]）；对端未发 FIN 时本接口恒报未静默，由调用方的静默窗口兜底。
+//
+// 未实现本接口的 transport 视为通道恒见底。
+type DataQuiescer interface {
+	DataQuiescent() bool
+}
+
+// DataCloser 是客户端 Transport 的可选接口：结束 data 发送方向（QUIC 为 data
+// stream 的 FIN）。CoreClient 在发出 CLOSE 之前调用，使服务端能以 FIN 为界区分
+// 「CLOSE 之前的 BATCH」与「CLOSE 之后的 BATCH」（见 [DataQuiescer]）。TCP 系
+// binding 的 data 与 control 共用同一字节流、天然保序，不需要实现。
+type DataCloser interface {
+	CloseDataSend() error
+}
+
 // AuthMarker 可选接口：transport 实现 MarkAuthed 后，协议层在握手完成后调用。
 // binding 据此把读超时从 pre-auth 短超时切换到认证后空闲超时（内建连接策略）。
 type AuthMarker interface {

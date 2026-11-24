@@ -3,6 +3,7 @@ package v1
 import (
 	"context"
 	"io"
+	"log/slog"
 	"net"
 	"sync"
 	"sync/atomic"
@@ -34,6 +35,14 @@ type quicTransport struct {
 	closeMu sync.Mutex
 	closed  bool
 	wg      sync.WaitGroup // 追踪活跃的 readDataStream goroutine，保证 dataCh 关闭前全部退出
+	// openDataStreams 统计已接受、尚未读到 EOF 的 data stream 数：DataQuiescent 以
+	// 「全部 data stream 均已收到 FIN」为 QUIC 侧的静默条件。
+	openDataStreams atomic.Int64
+	// preAuthDropped 统计认证前被丢弃的 data 帧数（诊断用，见 [quicTransport.readDataStream]）。
+	preAuthDropped atomic.Int64
+	// doneClosed 记录 done channel 是否已关闭（acceptDataStreams 的退出路径与
+	// Close 共用 done；done 只关一次）。由 closeMu 保护。
+	doneClosed bool
 }
 
 // firstStreamTimeout 是等待客户端打开第一个（control）stream 的上限；
@@ -90,10 +99,18 @@ func (t *quicTransport) acceptDataStreams(ctx context.Context) {
 	for {
 		s, _, err := t.conn.AcceptStream(ctx)
 		if err != nil {
-			// 先发关闭信号，让所有 readDataStream 退出（避免向即将 close 的 dataCh 发送 panic）。
+			// data accept 侧结束（连接收尾 / ctx 取消 / 对端断开）：唤醒 data 读
+			// goroutine 并等它们退出后关闭 dataCh。
+			//
+			// 注意不得把整个 transport 标记为 closed（t.closed）：这只代表 data
+			// 侧的 accept 循环结束，control 流仍在服务——停机时 ctx 取消先于
+			// Handle 收尾到达，若此处置 closed，其后的 tr.Close()（handleConn
+			// defer）会看到 closed 直接返回，优雅关闭（FIN + 等待回执送达的
+			// 宽限期）被完全跳过，在途的最终 RESULT 随 socket 关闭丢失（实测：
+			// 4 个 durable RESULT 全部未达）。closed 只由 Close 设置。
 			t.closeMu.Lock()
-			if !t.closed {
-				t.closed = true
+			if !t.doneClosed {
+				t.doneClosed = true
 				close(t.done)
 			}
 			t.closeMu.Unlock()
@@ -107,7 +124,8 @@ func (t *quicTransport) acceptDataStreams(ctx context.Context) {
 			return
 		}
 		t.wg.Add(1)
-		go t.readDataStream(s)
+		t.openDataStreams.Add(1)
+		go t.readDataStream(ctx, s)
 	}
 }
 
@@ -134,9 +152,10 @@ func (t *quicTransport) receiveDatagrams() {
 	}
 }
 
-func (t *quicTransport) readDataStream(s *quic.Stream) {
+func (t *quicTransport) readDataStream(ctx context.Context, s *quic.Stream) {
 	defer func() {
 		s.Close()
+		t.openDataStreams.Add(-1)
 		t.wg.Done()
 	}()
 	for {
@@ -151,9 +170,21 @@ func (t *quicTransport) readDataStream(s *quic.Stream) {
 		} else {
 			_ = s.SetReadDeadline(time.Time{})
 		}
-		f, err := core.Read(s, t.limits())
+		// ctx 感知读取（core.ReadCtxLimit）：连接收尾（停机 / Handle 返回）时
+		// watcher 把 ctx.Done 翻译成已到期 deadline 立即唤醒阻塞读——否则 data 读
+		// goroutine 要等到 QUIC 空闲超时才退出，dataWG 等待把整个 Handle 收尾拖住，
+		// sink 排空与最终回执下发全部顺延（停机回执丢失的实测根因）。
+		// 帧上限在读完 length 之后才解析（limFor）：以帧到达时刻的认证状态为准。
+		f, err := core.ReadCtxLimit(ctx, s, t.limitsFor())
 		if err != nil {
 			return
+		}
+		if !t.authed.Load() {
+			// 认证前的 data 帧不入队：合法客户端在握手完成前拿不到密钥，发不出
+			// 合法 BATCH；入队会让未认证对端以 MaxIncomingStreams 条流 × 帧上限
+			// 的量级驻留内存（spec §9.3「缓冲必须有界」）。
+			t.notePreAuthDrop()
+			continue
 		}
 		select {
 		case t.dataCh <- f: // 背压：ch 满则阻塞，天然限流
@@ -163,14 +194,44 @@ func (t *quicTransport) readDataStream(s *quic.Stream) {
 	}
 }
 
+// notePreAuthDrop 记录认证前被丢弃的 data 帧（首帧留一条 Debug 日志，之后只计数，
+// 避免被未认证对端当作日志放大面）。
+func (t *quicTransport) notePreAuthDrop() {
+	if t.preAuthDropped.Add(1) == 1 {
+		slog.Debug("pre-auth data frame dropped (not queued before authentication)")
+	}
+}
+
 // MarkAuthed 实现 protocol.AuthMarker：握手完成后由 handler 调用，认证前帧读
 // 超时从 quicPreAuthReadTimeout 切换到 core.DefaultReadTimeout（与 TCP binding
 // 的 tcpTransport.MarkAuthed 对称）。
 func (t *quicTransport) MarkAuthed() { t.authed.Store(true) }
 
-// limits 返回帧上限（0=默认）。
+// limits 返回帧上限（0=默认）。认证前取握手帧上限 core.MaxHandshakeFrameBytes：
+// 此时唯一合法的 inbound 帧是 HELLO（天然小上界，超额 HELLO 本就被拒），沿用
+// 16MiB 默认上限会让未认证对端以少量帧钉住大量内存。
 func (t *quicTransport) limits() core.FrameLimits {
+	if !t.authed.Load() {
+		return core.FrameLimits{MaxFrameBytes: core.MaxHandshakeFrameBytes}
+	}
 	return core.LimitsFor(t.maxFrame)
+}
+
+// limitsFor 返回「帧上限延迟解析」的闭包（认证前的帧上限见 limits）：
+// core.ReadFrameCtxLimit 的 FrameLimits 参数在读完 length 后由调用方按需解析，
+// 这里包装 limits 使认证状态在帧到达时刻生效。
+func (t *quicTransport) limitsFor() func(uint64) core.FrameLimits {
+	return func(uint64) core.FrameLimits { return t.limits() }
+}
+
+// DataQuiescent 实现 protocol.DataQuiescer：data 逻辑通道见底，且所有 data stream
+// 均已读到 EOF（对端 FIN）。
+//
+// QUIC 上 data 帧与 CLOSE 走不同 stream，没有到达序，只能以 FIN 为界：客户端先结束
+// data stream 再发 CLOSE（[v1ClientTransport.CloseDataSend]），FIN 之前的帧全部属于
+// 「CLOSE 之前」。不发 FIN 的对端恒不静默，由协议层的静默窗口兜底。
+func (t *quicTransport) DataQuiescent() bool {
+	return len(t.dataCh) == 0 && t.openDataStreams.Load() == 0
 }
 
 // RecvControlFrame 读 control stream 下一帧，受调用方 ctx 约束。
@@ -283,7 +344,18 @@ func (t *quicTransport) RemoteAddr() net.Addr {
 	return t.conn.RemoteAddr
 }
 
-// Close 关闭传输。
+// quicCloseGrace 是优雅关闭时等待对端关闭连接的宽限期（见 [quicTransport.Close]）。
+// 取值需覆盖至少两个 PTO：丢包路径上最终帧的重传要落在窗口内。
+const quicCloseGrace = 3 * time.Second
+
+// Close 关闭传输，并保证已写出的最终帧送达。
+//
+// 写完最终帧（RESULT / CREDIT / ABORT / NAK）直接 CloseWithError 会丢帧：quic-go 的
+// CloseWithError 只打包发送 CONNECTION_CLOSE，不冲刷仍在排队的 stream 数据（零丢包
+// 下也丢）。这里先以 FIN 结束 control stream——排队的帧与 FIN 一并被可靠投递——再等
+// 对端关闭连接（对端读到 EOF 后自行关闭），宽限期 quicCloseGrace 兜底后才发
+// CONNECTION_CLOSE。等待对端关闭的角色只在服务端：客户端排空完成后直接关闭，
+// 双方互等会让每次关闭都耗满宽限期。
 func (t *quicTransport) Close() error {
 	t.closeMu.Lock()
 	defer t.closeMu.Unlock()
@@ -291,7 +363,21 @@ func (t *quicTransport) Close() error {
 		return nil
 	}
 	t.closed = true
-	close(t.done) // 通知所有 readDataStream goroutine 退出，避免 goroutine 泄漏
+	if !t.doneClosed {
+		t.doneClosed = true
+		close(t.done) // 通知所有 readDataStream goroutine 退出，避免 goroutine 泄漏
+	}
+	if err := t.controlStr.Close(); err != nil {
+		// 连接可能已断：FIN 发不出去时下面等待对端关闭会立即返回或耗尽宽限期。
+		slog.Debug("close control stream", "error", err)
+	}
+	grace := time.NewTimer(quicCloseGrace)
+	defer grace.Stop()
+	select {
+	case <-t.conn.QC.Context().Done():
+	case <-grace.C:
+		slog.Debug("peer did not close after control stream FIN; sending CONNECTION_CLOSE")
+	}
 	// error code 0 = "no error" 会误导对端；用 1（internal error）+ 明确 reason。
 	return t.conn.Close()
 }

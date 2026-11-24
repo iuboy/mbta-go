@@ -64,6 +64,9 @@ type envConfig struct {
 	// drain 谓词类测试注入更长窗口防 Close 提前切断断言）。
 	clientDrainTimeout time.Duration
 
+	// preAuthHandshakeTimeout：服务端握手总时限（0 = 缺省 30s）。
+	preAuthHandshakeTimeout time.Duration
+
 	// onSession：会话生命周期回调（nil = 不注入——契约允许，Handle 收尾
 	// 的 DISCONNECTED 回调必须有 nil 守卫）。
 	onSession core.OnSession
@@ -114,6 +117,9 @@ type testEnv struct {
 	zz        []byte // ECDH 共享秘密（dual_integrity 追加派生用）
 	sessionID []byte
 	handleErr chan error // CoreHandler.Handle 的返回值
+	// done 在 Handle 返回后关闭：测试可以先等它再取 handleErr，不必消费
+	// handleErr 本身（消费后 t.Cleanup 的等待会白等满预算）。
+	done chan struct{}
 }
 
 // envPolicy 由 envConfig 构造服务端策略（startEnv/startHandlerOnly 共用）。
@@ -143,12 +149,32 @@ func envPolicy(cfg envConfig) core.ServerPolicy {
 func startEnv(t *testing.T, cfg envConfig) *testEnv {
 	t.Helper()
 	cfg.normalize()
+	env := startHandlerOnly(t, cfg)
+	completeHandshake(t, env, env.cfg)
+	return env
+}
 
+// startHandlerOnly 只建 handler 不做握手（负路径测试自行注入畸形 HELLO）。
+func startHandlerOnly(t *testing.T, cfg envConfig) *testEnv {
+	t.Helper()
+	cfg.normalize()
 	tr := NewFakeTransport()
-	policy := envPolicy(cfg)
-	h := protocol.NewCoreHandler(tr, protocol.HandlerConfig{
+	return runHandler(t, cfg, tr, tr)
+}
+
+// runHandler 以 tr 构造并在后台运行 handler 直到 ctx 取消。base 是测试读写帧用的
+// 底层 FakeTransport（env.tr），可与 tr 不同——需要包装 transport 的测试（如
+// close_drain_test.go 的闸门 transport）让 handler 看到包装层、测试看到底层。
+func runHandler(t *testing.T, cfg envConfig, tr protocol.Transport, base *FakeTransport) *testEnv {
+	t.Helper()
+	return launchHandler(t, cfg, base, protocol.NewCoreHandler(tr, handlerConfigFor(cfg)))
+}
+
+// handlerConfigFor 是 envConfig → protocol.HandlerConfig 的映射（唯一出处）。
+func handlerConfigFor(cfg envConfig) protocol.HandlerConfig {
+	return protocol.HandlerConfig{
 		Auth:              core.NewStaticTokenValidator(map[string]string{cfg.token: cfg.agentID}),
-		Policy:            policy,
+		Policy:            envPolicy(cfg),
 		ServerID:          "srv-" + testutil.RandString(4),
 		Epochs:            cfg.epochs,
 		RedirectChecker:   cfg.redirect,
@@ -159,23 +185,41 @@ func startEnv(t *testing.T, cfg envConfig) *testEnv {
 		SinkQueueSize:     cfg.sinkQueueSize,
 		SinkQueueMaxBytes: cfg.sinkQueueMaxByt,
 		OnSession:         cfg.onSession,
-	})
 
+		PreAuthHandshakeTimeout: cfg.preAuthHandshakeTimeout,
+	}
+}
+
+// launchHandler 在后台运行已构造的 handler 并注册收尾等待。
+func launchHandler(t *testing.T, cfg envConfig, base *FakeTransport, h *protocol.CoreHandler) *testEnv {
+	t.Helper()
 	ctx, cancel := context.WithCancel(context.Background())
-	env := &testEnv{tr: tr, handler: h, cfg: cfg, handleErr: make(chan error, 1)}
+	env := &testEnv{
+		tr: base, handler: h, cfg: cfg,
+		handleErr: make(chan error, 1),
+		done:      make(chan struct{}),
+	}
 	t.Cleanup(func() {
 		cancel()
-		_ = tr.Close()
+		_ = base.Close()
 		select {
-		case err := <-env.handleErr:
-			_ = err // cleanup 只关心退出，错误经其他断言覆盖
+		case <-env.done:
 		case <-time.After(5 * time.Second):
 			t.Logf("handler did not exit within budget")
 		}
 	})
-	go func() { env.handleErr <- h.Handle(ctx) }()
+	go func() {
+		env.handleErr <- h.Handle(ctx) // handleErr 缓冲 1：无人读取也不阻塞
+		close(env.done)
+	}()
+	return env
+}
 
-	// --- 客户端侧 HELLO（真实 eph + token_proof）---
+// completeHandshake 以真实临时密钥完成 HELLO → HELLO_ACK，并在测试侧独立派生
+// 会话密钥。抽成可单独调用的步骤：包装了 transport 的环境（见 runHandler）同样
+// 需要真实握手。
+func completeHandshake(t *testing.T, env *testEnv, cfg envConfig) {
+	t.Helper()
 	priv, pub, err := core.GenerateEphemeral(cfg.profile)
 	if err != nil {
 		t.Fatalf("generate ephemeral: %v", err)
@@ -197,10 +241,10 @@ func startEnv(t *testing.T, cfg envConfig) *testEnv {
 	if err != nil {
 		t.Fatalf("encode hello: %v", err)
 	}
-	tr.ControlIn <- MakeFrame(core.TypeHello, payload)
+	env.tr.ControlIn <- MakeFrame(core.TypeHello, payload)
 
 	// --- HELLO_ACK + 客户端独立密钥日程 ---
-	ackF := ReadFrame(t, tr.Sent)
+	ackF := ReadFrame(t, env.tr.Sent)
 	if ackF.Header.Type != core.TypeHelloAck {
 		t.Fatalf("expected HELLO_ACK, got type 0x%02x", ackF.Header.Type)
 	}
@@ -239,7 +283,6 @@ func startEnv(t *testing.T, cfg envConfig) *testEnv {
 	env.thHello = thHello
 	env.zz = zz
 	env.sessionID = ack.GetSessionId()
-	return env
 }
 
 // makeSignalBatch 构造 n 条 log signal 的 SignalBatch（proto 编码 payload）。
@@ -588,40 +631,6 @@ func TestHandshake_EpochAllocator_Monotonic(t *testing.T) {
 			t.Fatalf("handshake %d: epoch = %d, want %d (单调递增)", i, got, first+uint64(i))
 		}
 	}
-}
-
-// startHandlerOnly 只建 handler 不做握手（负路径测试自行注入畸形 HELLO）。
-func startHandlerOnly(t *testing.T, cfg envConfig) *testEnv {
-	t.Helper()
-	cfg.normalize()
-	tr := NewFakeTransport()
-	h := protocol.NewCoreHandler(tr, protocol.HandlerConfig{
-		Auth:              core.NewStaticTokenValidator(map[string]string{cfg.token: cfg.agentID}),
-		Policy:            envPolicy(cfg),
-		ServerID:          "srv-" + testutil.RandString(4),
-		Epochs:            cfg.epochs,
-		RedirectChecker:   cfg.redirect,
-		Commands:          cfg.commands,
-		SinkOpts:          cfg.sinkOpts,
-		SinkHandler:       cfg.sink,
-		SinkDeadline:      cfg.sinkDeadline,
-		SinkQueueSize:     cfg.sinkQueueSize,
-		SinkQueueMaxBytes: cfg.sinkQueueMaxByt,
-		OnSession:         cfg.onSession,
-	})
-	ctx, cancel := context.WithCancel(context.Background())
-	env := &testEnv{tr: tr, handler: h, cfg: cfg, handleErr: make(chan error, 1)}
-	t.Cleanup(func() {
-		cancel()
-		_ = tr.Close()
-		select {
-		case err := <-env.handleErr:
-			_ = err // cleanup 只关心退出
-		case <-time.After(5 * time.Second):
-		}
-	})
-	go func() { env.handleErr <- h.Handle(ctx) }()
-	return env
 }
 
 // startEnvWithToken 以指定 token（可与注册 token 不同）完成握手尝试，返回环境。

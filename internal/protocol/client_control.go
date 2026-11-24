@@ -194,8 +194,8 @@ func (c *CoreClient) runResultWorker(ctx context.Context) {
 }
 
 // fatalTeardown 控制读循环致命退出后的会话收敛（僵尸会话防护）：
-// 取消 lifecycle、退回 Idle（非 Ready 状态可重连语义）、清空账本、关闭连接。
-// 不消耗 closeOnce——用户随后的 Close 仍执行完整清理（幂等）。
+// 状态收敛 Closed（实例单次使用，不可重连）、未终态批次上报 unknown 并清账本、
+// 关闭连接。不消耗 closeOnce——用户随后的 Close 仍执行完整清理（幂等）。
 func (c *CoreClient) fatalTeardown(cause string) {
 	c.closed.Store(true) // 与 close 共享终态语义（IsClosed 立即真；StartLifecycle 被拒）
 	c.teardownPhase(cause)
@@ -340,7 +340,7 @@ func (c *CoreClient) AckReaperLoop(ctx context.Context) {
 			}
 			for _, s := range l.ReapExpired(time.Now()) {
 				slog.Warn("batch result timed out", "seq", s.Seq, "age", time.Since(s.SentAt).Round(time.Second))
-				c.dispatchResult(resultNotify{seq: s.Seq, level: "timeout", code: core.CodeInternal})
+				c.dispatchResult(resultNotify{seq: s.Seq, level: core.LocalResultTimeout, code: core.CodeInternal})
 			}
 			c.notifyDrainIfEmpty()
 		}

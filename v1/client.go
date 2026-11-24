@@ -163,6 +163,26 @@ func (t *v1ClientTransport) SendDatagram(ctx context.Context, payload []byte) er
 	return nil
 }
 
+// CloseDataSend 结束 data stream 的发送方向（FIN），实现 protocol.DataCloser。
+// CoreClient 在发出 CLOSE 之前调用：服务端以 FIN 为界区分 CLOSE 之前 / 之后的
+// BATCH（protocol.DataQuiescer），顺序反了会丢「发完即 Close」的尾巴。
+func (t *v1ClientTransport) CloseDataSend() error {
+	pickerPtr := t.picker.Load()
+	if pickerPtr == nil {
+		return nil // 尚未打开 data stream（握手未完成）：没有可结束的发送方向
+	}
+	ds, err := (*pickerPtr).Pick()
+	if err != nil {
+		return core.WrapError(core.ErrCodeStream, "pick stream", err)
+	}
+	w, ok := ds.(*quicStreamWrapper)
+	if !ok {
+		return core.NewError(core.ErrCodeStream,
+			"data stream must originate from newSingleStream (deadline-aware wrapper)")
+	}
+	return w.stream.Close()
+}
+
 // quicStreamWrapper 将 *quic.Stream 适配为 DataStream 接口。
 //
 // mu 串行化 SetWriteDeadline/Write/恢复 三步，使调用方 ctx 能安全绑定到写。
@@ -374,4 +394,10 @@ func (c *Client) SessionID() string {
 // SelectedCapabilities 返回握手协商选定的能力集（握手前为 nil）。
 func (c *Client) SelectedCapabilities() []string {
 	return c.core.SelectedCapabilities()
+}
+
+// PendingSeqs 返回仍在等待终态 RESULT 的 batch seq（升序快照）。握手完成前、
+// Close 后均返回 nil。
+func (c *Client) PendingSeqs() []uint64 {
+	return c.core.PendingSeqs()
 }

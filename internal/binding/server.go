@@ -8,6 +8,8 @@ import (
 	"log/slog"
 	"net"
 	"runtime/debug"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/iuboy/mbta-go/core"
@@ -30,6 +32,11 @@ func safeClose[C any](closeConn func(C), conn C) {
 
 // DefaultMaxConcurrentConns 是并发连接上限默认值。
 const DefaultMaxConcurrentConns = 10000
+
+// DefaultShutdownDrainTimeout 是停机（ctx 取消）时等待在途连接各自收尾的上限。
+// 取值须覆盖单连接收尾的最坏路径：CLOSE 排空预算上限 30s + data / sink 排空 +
+// 传输层关闭宽限期。正常停机下空闲连接在毫秒内退出，不会等满。
+const DefaultShutdownDrainTimeout = 40 * time.Second
 
 // EpochAlloc 归一化纪元分配器（nil = 新建独立分配器）。v1/ntls 的 NewServer
 // 各自需要同一逻辑——此前两处逐字重复（review P3 裁决上提）。
@@ -77,6 +84,10 @@ func ResolveHandlerConfig(hcfg *HandlerConfig) error {
 // AcceptLoop 是泛型 accept 循环骨架。无返回值：accept 级错误经 backoff 循环
 // 消化，循环只随 ctx 取消/listener 关闭退出（此前签名承诺 error 但全部路径
 // 返回 nil，误导读者寻找「致命错误」分支——review F15 裁决）。
+//
+// 每个连接的处理 goroutine 计入 handlers（调用方在 AcceptLoop 返回后等待它们，
+// 见 [Server.Run] 的停机排空）；handlersActive 是同一批 goroutine 的活跃计数
+// （超时日志观测用）。AcceptLoop 返回后不会再有新的连接处理 goroutine。
 func AcceptLoop[C any](
 	ctx context.Context,
 	connSem chan struct{},
@@ -84,6 +95,8 @@ func AcceptLoop[C any](
 	newTransport func(context.Context, C) (protocol.Transport, error),
 	closeConn func(C),
 	hcfg HandlerConfig,
+	handlers *sync.WaitGroup,
+	handlersActive *atomic.Int64,
 ) {
 	var backoff time.Duration
 	for {
@@ -110,7 +123,13 @@ func AcceptLoop[C any](
 			continue
 		}
 		backoff = 0
-		go handleConn(ctx, conn, connSem, newTransport, closeConn, hcfg)
+		handlers.Add(1)
+		handlersActive.Add(1)
+		go func() {
+			defer handlers.Done()
+			defer handlersActive.Add(-1)
+			handleConn(ctx, conn, connSem, newTransport, closeConn, hcfg)
+		}()
 	}
 }
 

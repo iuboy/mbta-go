@@ -22,8 +22,10 @@ package core
 //     Settle（回收 1 批 + 该帧字节）或对等回收——额度不凭空消失。
 
 import (
+	"cmp"
 	"container/list"
 	"fmt"
+	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
@@ -54,6 +56,18 @@ type OutSlot struct {
 	// 由服务端 reaper 保证最终 RESULT(released)+CREDIT。
 	Failed bool
 }
+
+// 客户端结果回调的本地合成 level（不上 wire）。wire level 是 corepb.ResultLevel 的
+// proto 枚举名（如 "RESULT_LEVEL_DURABLE"）；下列两个由客户端协议层在本地合成，
+// 都表示「投递结果不可知」而非终态确认——应用 MUST 按 at-least-once 语义决定是否
+// 重投：
+//   - LocalResultTimeout：RESULT 等待超时（客户端 reaper）；
+//   - LocalResultUnknown：会话在终态 RESULT 到达之前终结（对端关闭、读错误、排空
+//     超时）。不上报即静默丢失——应用无从得知哪些 seq 需要重投。
+const (
+	LocalResultTimeout = "timeout"
+	LocalResultUnknown = "unknown"
+)
 
 // CreditLedger 是客户端 credit 账本。
 //
@@ -233,6 +247,19 @@ func (l *CreditLedger) Pending() int {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	return len(l.slots)
+}
+
+// PendingSlots 返回全部在途 slot 的快照（按 seq 升序），口径与 Pending 一致。
+// 会话终结时用于把未终态的批次逐个上报应用（level [LocalResultUnknown]）。
+func (l *CreditLedger) PendingSlots() []*OutSlot {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	out := make([]*OutSlot, 0, len(l.slots))
+	for _, s := range l.slots {
+		out = append(out, s)
+	}
+	slices.SortFunc(out, func(a, b *OutSlot) int { return cmp.Compare(a.Seq, b.Seq) })
+	return out
 }
 
 // Reset 清空全部状态（close 时）。
