@@ -11,7 +11,11 @@ PKGS := ./...
 proto:
 	buf generate
 
-## proto-lint: Lint .proto schemas (字段命名/enum 前缀)
+## ## otlp-check: 检查 OTLP 上游模块新版本（直通升级巡检入口，见 docs/otlp-tracking.md）
+otlp-check:
+	go list -m -u go.opentelemetry.io/proto/slim/otlp go.opentelemetry.io/proto/slim/otlp/profiles/v1development
+
+proto-lint: Lint .proto schemas (字段命名/enum 前缀)
 proto-lint:
 	buf lint
 

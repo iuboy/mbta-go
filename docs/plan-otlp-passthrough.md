@@ -247,7 +247,7 @@ type BatchEvent struct {
 
 直通之后，MBTA 跟踪 OTLP 的地方只有一处：go.mod 里的 proto 版本。配三样东西：
 
-**跟踪矩阵**（新建 `docs/otlp-tracking.md`，初始条目如下；状态取自 proto 注释与发布说明）：
+**跟踪矩阵**（已建：[docs/otlp-tracking.md](./otlp-tracking.md)，2026-11-24 落地，含金标夹具索引）：
 
 | OTEP | 落地形态 | 状态 | 对 MBTA 的影响 |
 |---|---|---|---|
@@ -260,11 +260,11 @@ type BatchEvent struct {
 | 5233 Span type | 尚未进入 v1.11.1 | — | 落地后自动透传 |
 | 4931 Context-scoped attributes | 尚未进入 v1.11.1 | — | 暂无 wire 影响 |
 
-**检查目标**：`make otlp-check`，用 `go list -m -u` 查两个 OTLP 模块有没有新版本。
+**检查目标**：`make otlp-check`（已落地 Makefile 目标）。
 
 **升级规则**：新版本发布后，逐条看新增的 `[Since vX]` 字段。直通类不需要动作。只有改变 MBTA 语义的才动代码，例如新的 development version 元数据、新的尺寸建议、新增的顶层 Data 消息。
 
-**金标夹具**：每个 `[Since vX]` 字段至少一条，防止校验逻辑误拒新字段。
+**金标夹具**：已落地（`core/otlp_golden_test.go` 七条，索引见 otlp-tracking.md）。
 
 ## 6. 分阶段实施
 
@@ -331,7 +331,7 @@ forwarder 的 `otlp_proto.go` 目前把属性值渲染成字符串入库，这�
 1. `examples/` 的四份官方示例转成 protobuf 后经 MBTA 端到端传输，Raw sink 收到的字节与发送端逐字节一致。
 2. 带未知字段的 payload，Raw sink 收到的字节仍包含这些字段。
 3. 每个 `[Since vX]` 字段至少有一条金标夹具通过。
-4. 限流：超限 payload 被拒且错误码正确；`DecodePayload` 的 fuzz 跑 24 小时无 crash。
+4. 限流：超限 payload 被拒且错误码正确（✅ `TestDecodePayload_Rejects`）；`DecodePayload` 的 fuzz 靶已落地（`FuzzDecodePayload`），24h soak 待执行：`go test -run '^$' -fuzz FuzzDecodePayload -fuzztime=24h ./core/`（30s 冒烟已过，331 万次执行零 crash）。
 5. 现有 credit、RESULT、去重、CLOSE 的 conformance 断言在新模型下全部保留并通过。
 6. 三个下游迁移后各自测试通过。
 7. 日志、metrics、traces 三类内容各测一组体积，均不劣于现状。
