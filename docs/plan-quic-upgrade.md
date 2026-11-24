@@ -185,6 +185,52 @@ GOWORK=off go test -run '^$' \
 1. fork 以可被下游消费的形式发布。当前发布包不含子树，`replace` 指向不存在的目录。
 2. go.mod 的 `require github.com/quic-go/quic-go v0.64.0` 与子树实际基线 v0.65.0 不一致，建议同步。
 
+### 7.1 裁决（2026-11-24）：选 A′——A 不可行，以 B 的机制达成 A 的目标
+
+上述两个前提现已消除（子树在库内、基线同步 v0.65.0），但复核发现 **A 的机制本身不可行**，
+裁决改为 **A′**：fork 以独立模块路径（如 `github.com/iuboy/quic-go`）独立发布；
+mbta-go 新增 `v2/` binding 只引 fork；`v1/` 恒引 upstream。
+
+**A 不可行的证明链（`replace` 只在主模块生效、不传递）**：
+
+1. mbta-go 任何编译期引用 fork 字段的路径（直引 fork，或经 quicgm——其
+   `listener.go` 直接 import fork 类型）都把「必须 replace fork」传染给所有下游；
+2. 下游构建时 mbta-go / pollux-go 的 go.mod replace 全部失效，quic-go 解析代理
+   upstream——无 GM 字段，编译失败；
+3. 同仓库嵌套子目录的模块无法从代理 zip 消费（嵌套模块路径被剔除）——fork 不
+   换模块路径就无法被 `go get`；
+4. 故同二进制 v1(upstream) + mbta/2(fork) 并存只有一条路：fork 改名。
+
+**各选项处置**：
+
+- **A′（采纳）**：fork 独立模块发布；引 mbta/2 的二进制两套 QUIC 栈并存（引
+  mbta/2 即已接受 fork 信任面）；纯 v1 用户零 fork 暴露——保住「v1 保持上游」。
+- **A（原推荐，否决）**：小接口隔离不解决编译期传染，只把问题藏一层。
+- **A″（否决）**：同路径 fork 整库替换——v2 一旦存在，全体下游被迫 replace，
+  v1 的 upstream 纯净性对所有人失效。
+- **C（保留为长期方向，不阻塞）**：CryptoSetup 是 internal，quic-go 官方立场是
+  TLS 交给 crypto/tls；RFC 8998 进 Go stdlib 无时间表。fork 的 PATCHES.md 已证明
+  维护纪律（三个 upstream 版本干净重放），维护税可控。
+
+**实施前提（pollux-go 侧，硬阻塞）**：fork 子树迁出独立 repo（或等价 proxy 可解析
+形态）+ 模块改名 + 打 tag（机械工作，半天级；代价是 subtree pull 模式终结，升级改
+手动三方 merge）；顺带修正 PATCHES.md 头部过期的 "Upstream v0.64.0"（正文已是
+v0.65.0）；#4303 上游修复落地时的冲突预案已注明，写进维护章程。
+
+**mbta-go 侧轮廓（前提落地后）**：`v2/` = QUIC + RFC 8998，ALPN `mbta/2`，证书恒
+SM2；应用层 profile 与传输层国密保持 §9.5 正交。close 语义（quicCloseGrace/
+DataQuiescer/DataCloser）必须泛型化共享——禁止第二份逐字实现（F14 先例）；facade
+`initV2Client/Server` 并行拷贝点互指。0-RTT：fork 支持但 §12.4 已移除票据——v2
+config 显式关 Allow0RTT（quicgm 默认 fail-safe 拒绝，保持）。conformance 传输无关
+套件零改动覆盖协议行为；新增 v2 集成三件套（握手/优雅关闭/pre-auth，镜像 v1）。
+版本：纯加法（patch 递增）。新增 `make deps-check` 断言「v1 解析 upstream、fork 仅
+被 v2 引用」（兑现 §10-3）。
+
+**时序**：主线不动，触发即动。pollux-go 侧改名发布是唯一阻塞项，完成后 mbta-go
+`v2/` binding 作为其首个消费者排入下一批次（中等规模）。需求面不是阻塞理由
+（pollux-go 四轮安全审查的沉没投入已证明 gm-QUIC 是真实意图），但 fork 改名涉及
+pollux-go 的维护纪律变更，应经其维护者确认。
+
 ## 8. 验收清单
 
 - [ ] `go.mod` diff 只有 quic-go 一行；`go mod tidy` 无其他改动
@@ -205,6 +251,7 @@ GOWORK=off go test -run '^$' \
 
 ## 10. 未决事项
 
-1. `mbta/2` 选 A / B / C（第 7 节），需要维护者拍板。
+1. ~~`mbta/2` 选 A / B / C（第 7 节）~~ **已裁决（§7.1，2026-11-24）**：A′，
+   阻塞项 = pollux-go 侧 fork 独立模块化发布，经其维护者确认后启动。
 2. E2E 基准的修复归属：随本升级一起做，还是归入 P1-2（credit）的修复。
 3. 是否要一个开发期检查（如 `make deps-check` 列出工作区内的目录替换），防止以后再出现本地与 CI 的栈偏差。
