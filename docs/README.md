@@ -19,6 +19,9 @@
 | [v2-design.md](./v2-design.md) | **r3 设计与审查记录**（先例研究、逐节设计 rationale、两轮审查裁决 §18、conformance 断言清单）。协议语义争议时与 core spec 互补：spec 为准，本文提供决策依据。 |
 | [performance-optimization.md](./performance-optimization.md) | Go 参考实现的性能与架构笔记。对象池/内存布局等属 Go 优化，不构成协议一致性要求。 |
 | [prompt-engineering.md](./prompt-engineering.md) | 提示词工程约定：AGENTS.md/CLAUDE.md 等 AI 协作面的编写规则、修改 checklist 与检索结论（2026-10）。 |
+| [code-review-2026-11-23.md](./code-review-2026-11-23.md) | **全面协议审查报告（2026-11-23）**：架构 / 设计 / 代码。P0 ×1（优雅关闭路径丢数据）、P1 ×5、P2 ×13，spec 漂移清单，数据模型与 OTLP v1.11.1 的差距，探针复现方法。 |
+| [plan-quic-upgrade.md](./plan-quic-upgrade.md) | 实施方案：quic-go 升级到上游最新 v0.65.0。升级与测试结果已在仓库外副本验证；含 go.work 形态与 `mbta/2` 的 fork 决策记录。 |
+| [plan-otlp-passthrough.md](./plan-otlp-passthrough.md) | 实施方案：数据模型对齐 OTLP 并跟进 OTEP（OTLP 直通）。含已用 buf 验证的 wire 草图、校验策略、OTEP 跟踪矩阵与分阶段清单。 |
 
 ## 阅读顺序
 

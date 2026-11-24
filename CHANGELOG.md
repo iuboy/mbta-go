@@ -19,7 +19,70 @@ v0.1.0–v0.7.0 标签已从仓库（本地与 GitHub）移除，其变更条目
 - 目标版本号已被占用（打标/推送时发现重复）即视为冲突：rev 向后延续至下一
   个未占用值（`v0.1.2-x` → `v0.1.2-x+1` …），已发布版本号永不重用或覆盖。
 
-## [0.1.0-0] - 2026-11-08
+## [Unreleased]
+
+### 依赖
+
+- quic-go v0.64.0 → **v0.65.0**（上游最新正式版）。API 无断裂（上游唯一的 breaking
+  变更在 http3，本库不使用）；upgrade 前后握手/大批次/RESULT 时延三项基准经 6 样本
+  秩和检验无统计显著差异（吞吐基准间歇性失败，见审查报告 P2-12，未对比）。
+  v0.65.0 的 DATAGRAM 帧不再饿死 ACK/控制帧重传（#5970）对 DGRAM 路径有利。
+  **go.work 推荐形态变更**：`use .` + `replace pollux-go => ../pollux-go`（详见
+  CONTRIBUTING）——旧形态 `use (. ../pollux-go)` 会经 pollux-go 的子树 replace
+  把本地 quic-go 换成 fork，与 CI/下游解析不一致。
+
+### 破坏性变更
+
+- **transport 接口扩展（internal/protocol，binding 实现方可见）**：新增可选接口
+  `DataQuiescer`（服务端：data 逻辑通道见底判定）与 `DataCloser`（客户端：CLOSE 之前
+  结束 data 发送方向）。未实现时各自回退到旧行为（静默窗口兜底 / 无操作）。
+- **客户端结果回调新增本地合成 level**：`ResultHandler` 的 level 除 wire 枚举名外，
+  新增 `"timeout"`（RESULT 等待超时，此前已有但未文档化）与 `"unknown"`（会话在终态
+  RESULT 到达之前终结——对端关闭、读错误、Close 排空超时）。unknown 为新增通知面：
+  此前这些批次无任何回调，静默丢失。
+- **服务端停机语义**：`Start` 返回前 MUST 等待在途连接收尾（上限
+  binding.DefaultShutdownDrainTimeout = 40s）——此前立即返回，在途批次的最终回执
+  只在进程恰好存活时发出。同步等待 Close 的调用方需知晓新语义。
+- **v1 Listener.Close 语义收紧**：现在会关闭共享 UDP socket（行为不变），但新增
+  `Listener.StopAccepting`（只停接受、不断连接）且 binding 停机编排依赖先后者——
+  直接操作 listener 的部署须改用 Server.Close/ctx 取消路径。
+
+### 修复（安全 / DoS）
+
+- **pre-auth 握手总时限**：新增 HandlerConfig.PreAuthHandshakeTimeout（默认 30s），
+  认证完成前控制帧读取受总时限约束——此前仅有逐帧读超时，持续发送无害帧的未认证
+  对端可无限占用并发槽位（审查 P1-1）。
+- **认证前帧上限**：认证前接收帧受握手帧上限（64KiB）约束，不再沿用 16MiB 数据面上限。
+- **认证前 data 帧不排队**：两个 binding 对认证前到达的 data 域帧读出即弃——此前
+  TCP 上灌满 data 通道（8×16MiB）即可让逐帧读超时失效、无限期钉住连接槽位与内存
+  （实测约 159MiB/连接；审查 P1-1）。
+
+### 修复（正确性）
+
+- **优雅关闭不再丢数据（审查 P0-1）**：客户端先进入 Draining、结束 data 发送方向
+  （QUIC FIN）再发 CLOSE（携带与本端 DrainTimeout 一致的排空预算）；服务端处理
+  CLOSE 前先等 data 面静默（先于 CLOSE 到达的批次全部完成准入处置），此后才进入
+  排空；QUIC transport 关闭改为先 FIN control stream、等对端关闭或有界宽限期
+  （3s）后才发 CONNECTION_CLOSE——此前写完最终帧立即关闭，排队中的帧被丢弃
+  （零丢包下实测 20 次优雅关闭 15 次拿不齐 durable 回执；「发完即 Close」在 TCP
+  上丢 24%、QUIC 上全部丢失）。服务端 ctx 取消的停机路径同编排：先停止接受、等
+  在途连接收尾、最后释放监听资源（v1 须最后关共享 UDP socket）。
+- **连接中断 / 排空超时通知应用**：会话终结时未终态批次逐个以 level="unknown"
+  上报 ResultHandler 并可经 `Client.PendingSeqs` 查询——此前直接清账本，零通知。
+- **CloseConn 幂等**：ntls 客户端连接已被对端关闭时 `Close()` 返回 nil（此前
+  返回 "use of closed network connection"，40% 的正常关闭被误报为错误）。
+- **QUIC data 读 goroutine 感知连接收尾**（core.ReadCtxLimit）：停机时 data 读
+  立即退出——此前等到 QUIC 空闲超时（10s），把 Handle 收尾（sink 排空、最终回执
+  下发）整体拖住，是停机回执丢失的第二根因。
+
+### 文档
+
+- spec §3.7 补「CLOSE 与数据的先后」规范性清单；§9.3 pre-auth 策略补握手总时限、
+  认证前帧上限与 data 帧不排队三条。
+- 回归测试 13 项：conformance 关闭语义 4 + 握手总时限 2、ntls pre-auth 3、
+  v1 真实 QUIC 关闭语义 3 + pre-auth 1——全部在未修复基线上验证失败、修复后通过。
+
+
 
 ### 新特性（2026-11-07 追加）
 
