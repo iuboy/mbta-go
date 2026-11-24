@@ -912,6 +912,13 @@ correlation 幂等。
 10. HELLO_ACK 篡改（limits/credits/ack_mode）导致 finished 校验失败。
 11. Envelope：AD 错配（frame_type/session/seq/compression）解密失败；解压上限强制。
 12. CLOSE/ABORT 交错矩阵（§3.7）各行的收敛动作。
+13. OTLP 直通：正路径（四类信号 / 复杂属性值 / 金标夹具）、负路径（encoding/
+    kind/dev_version/计数交叉核对/属性 key）逐级短路（§4.3a）。
+14. 背压契约（§10 队列满）：并发槽满阻塞而非 released 直拒（零拒绝 + 全 durable）。
+15. 命令通道：wire 往返、未协商即拒、签发盖章（issued_at 零值发送点填充）。
+16. 控制面认证（§1.2a/§2.3a）：payload 篡改拆连、整帧重放拆连、方向混淆拒绝、
+    未认证豁免面不误伤、合法 trailer 正路径（C→S COMMAND_ACK sealed 回执）。
+17. 会话确认（§3.4a）：重放 HELLO 的会话不注册命令路由、不派发 CONNECTED。
 
 ---
 

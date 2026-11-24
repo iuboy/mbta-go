@@ -23,7 +23,7 @@
 | [plan-quic-upgrade.md](./plan-quic-upgrade.md) | 实施方案：quic-go 升级到上游最新 v0.65.0。升级与测试结果已在仓库外副本验证；含 go.work 形态与 `mbta/2` 的 fork 决策记录。 |
 | [plan-otlp-passthrough.md](./plan-otlp-passthrough.md) | 实施方案：数据模型对齐 OTLP 并跟进 OTEP（OTLP 直通）。含已用 buf 验证的 wire 草图、校验策略、OTEP 跟踪矩阵与分阶段清单。 |
 | [otlp-tracking.md](./otlp-tracking.md) | OTLP 上游跟踪矩阵：当前基线、OTEP→wire 影响登记、`make otlp-check` 巡检、升级规则与金标夹具索引。 |
-| [design-control-plane-auth.md](./design-control-plane-auth.md) | 控制平面认证设计提案（审查 P1-5 完整解，未实施）：威胁缺口、方案空间（控制帧 MAC 尾接推荐）、影响面与决策点。 |
+| [design-control-plane-auth.md](./design-control-plane-auth.md) | 控制平面认证设计记录（审查 P1-5 完整解，已实施）：威胁缺口、方案空间比较（控制帧 MAC 尾接采纳）、影响面与裁决记录。 |
 
 ## 阅读顺序
 

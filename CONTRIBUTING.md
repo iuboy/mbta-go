@@ -12,6 +12,9 @@ AI 编码代理（Codex/Cursor/Claude Code 等）的项目约定见 [AGENTS.md](
 git clone git@github.com:iuboy/pollux-go.git ../pollux-go
 ```
 
+> CI 同此前提：全部 Go job 以 `actions/checkout` 将 pollux-go 放置到
+> `../pollux-go`（私有库，须配置 secrets.POLLUX_GO_PAT 只读 PAT）。
+
 `go.mod` 有两条国密相关的解析规则：
 
 1. `require github.com/iuboy/pollux-go`（SM2/SM3/SM4/TLCP）——发布版可从 proxy

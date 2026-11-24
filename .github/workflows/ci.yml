@@ -20,6 +20,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
+        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
+        # 内的上级目录，actions/checkout 支持）。
+        uses: actions/checkout@v4
+        with:
+          repository: iuboy/pollux-go
+          ref: main
+          path: ../pollux-go
+          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -34,6 +44,16 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
+        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
+        # 内的上级目录，actions/checkout 支持）。
+        uses: actions/checkout@v4
+        with:
+          repository: iuboy/pollux-go
+          ref: main
+          path: ../pollux-go
+          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -61,6 +81,16 @@ jobs:
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
+        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
+        # 内的上级目录，actions/checkout 支持）。
+        uses: actions/checkout@v4
+        with:
+          repository: iuboy/pollux-go
+          ref: main
+          path: ../pollux-go
+          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -77,6 +107,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
+        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
+        # 内的上级目录，actions/checkout 支持）。
+        uses: actions/checkout@v4
+        with:
+          repository: iuboy/pollux-go
+          ref: main
+          path: ../pollux-go
+          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -137,6 +177,16 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
+        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
+        # 内的上级目录，actions/checkout 支持）。
+        uses: actions/checkout@v4
+        with:
+          repository: iuboy/pollux-go
+          ref: main
+          path: ../pollux-go
+          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -146,10 +196,10 @@ jobs:
         # 证书 gitignored，须在跑集成测试前生成（gen_certs.go 基于源码路径定位输出目录）。
         run: go run test/data/ntls/gen_certs.go
       - name: Run integration tests
-        # test/（黑盒 facade 集成/性能）+ v1/ntls e2e 均挂 integration tag，
+        # test/（黑盒 facade 集成/性能）+ quic/ntls e2e 均挂 integration tag，
         # 不带 tag 的 go test ./... 对它们只报 no test files（零回归保护）。
-        # 集成测试同时产出跨包覆盖率（v1/ntls 面的单元覆盖极低，集成是主保护）。
-        run: go test -race -count=1 -tags=integration -coverprofile=integration.out -coverpkg=./... ./test/ ./v1/ ./ntls/
+        # 集成测试同时产出跨包覆盖率（quic/ntls 面的单元覆盖极低，集成是主保护）。
+        run: go test -race -count=1 -tags=integration -coverprofile=integration.out -coverpkg=./... ./test/ ./quic/ ./ntls/
       - name: Upload integration coverage
         if: always()
         uses: actions/upload-artifact@v4
@@ -168,6 +218,16 @@ jobs:
     # 不成立，已移除。
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
+        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
+        # 内的上级目录，actions/checkout 支持）。
+        uses: actions/checkout@v4
+        with:
+          repository: iuboy/pollux-go
+          ref: main
+          path: ../pollux-go
+          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
@@ -185,6 +245,16 @@ jobs:
     continue-on-error: true
     steps:
       - uses: actions/checkout@v4
+      - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
+        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
+        # 内的上级目录，actions/checkout 支持）。
+        uses: actions/checkout@v4
+        with:
+          repository: iuboy/pollux-go
+          ref: main
+          path: ../pollux-go
+          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v5
         with:
           go-version-file: go.mod
