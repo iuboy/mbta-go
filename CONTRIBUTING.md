@@ -6,15 +6,29 @@ AI 编码代理（Codex/Cursor/Claude Code 等）的项目约定见 [AGENTS.md](
 
 ## 开发环境
 
-MBTA-Go 使用 [Go workspace](https://go.dev/ref/mod#workspaces) 引入私有国密依赖
-`pollux-go`（SM2/SM3/SM4/TLCP），该依赖**不在 `go.mod` 中声明**，通过 `go.work` 引入。
+`go.mod` 已声明国密依赖 `pollux-go`（SM2/SM3/SM4/TLCP），没有本地检出也能
+构建与测试（CI 与下游即此方式）。需要联调本地修改过的 pollux-go 时，在仓库根
+目录自建 `go.work`（已在 `.gitignore` 中，不提交）：
 
 ```bash
-git clone git@github.com:iuboy/mbta-go.git
 git clone git@github.com:iuboy/pollux-go.git ../pollux-go
 ```
 
-`go.work` 已在 `.gitignore` 中——每位贡献者本地维护，不提交。
+go.work 内容：
+
+```
+go 1.26.10
+
+use .
+
+replace github.com/iuboy/pollux-go => ../pollux-go
+```
+
+**不要**写成 `use (. ../pollux-go)`：pollux-go 的 go.mod 有一条
+`replace github.com/quic-go/quic-go => ./quic-go`（国密 QUIC 的 fork 子树，
+上游没有公开的 TLS 注入点）。模块被 `use` 进工作区后这条替换会生效——本地
+跑的就不再是 CI 与下游使用的上游 quic-go，且发布包里并不含该子树。上面的
+`use .` + `replace` 形态让 pollux-go 的本地改动生效、同时保持 quic-go 走上游。
 
 ## 常用命令
 
