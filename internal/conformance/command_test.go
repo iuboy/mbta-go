@@ -38,7 +38,7 @@ func startCmdEnv(t *testing.T, reg *protocol.CommandRegistry, clientCaps []strin
 func confirmCmdSession(t *testing.T, env *testEnv) {
 	t.Helper()
 	env.sendBatch(t, 1, "key-confirmation", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, env, 1, 5*time.Second)
 }
 
 // TestCommand_WireRoundTrip 验证协商选中后的完整往返：SendCommand 下发
@@ -60,7 +60,7 @@ func TestCommand_WireRoundTrip(t *testing.T) {
 		ch <- res{ack, err}
 	}()
 
-	f := AwaitFrame(t, env.tr.Sent, core.TypeCommand, 5*time.Second)
+	f := AwaitFrame(t, env, core.TypeCommand, 5*time.Second)
 	var sentCmd corepb.ControlCommand
 	if err := core.Decode(f.Payload, &sentCmd); err != nil {
 		t.Fatalf("decode command: %v", err)
@@ -76,7 +76,7 @@ func TestCommand_WireRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode ack: %v", err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypeCommandAck, ackPayload)
+	env.tr.ControlIn <- env.SealControl(core.TypeCommandAck, ackPayload)
 
 	select {
 	case r := <-ch:
@@ -132,7 +132,7 @@ func TestCommand_AgentRejectedAckError(t *testing.T) {
 			&corepb.ControlCommand{CommandId: "cmd-0002"})
 		ch <- res{ack, err}
 	}()
-	f := AwaitFrame(t, env.tr.Sent, core.TypeCommand, 5*time.Second)
+	f := AwaitFrame(t, env, core.TypeCommand, 5*time.Second)
 	var sentCmd corepb.ControlCommand
 	if err := core.Decode(f.Payload, &sentCmd); err != nil {
 		t.Fatalf("decode command: %v", err)
@@ -144,7 +144,7 @@ func TestCommand_AgentRejectedAckError(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode ack: %v", err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypeCommandAck, ackPayload)
+	env.tr.ControlIn <- env.SealControl(core.TypeCommandAck, ackPayload)
 
 	select {
 	case r := <-ch:
@@ -183,7 +183,7 @@ func TestCommand_IssuedAtStamp(t *testing.T) {
 		ch <- res{ack, err}
 	}()
 
-	f := AwaitFrame(t, env.tr.Sent, core.TypeCommand, 5*time.Second)
+	f := AwaitFrame(t, env, core.TypeCommand, 5*time.Second)
 	var sentCmd corepb.ControlCommand
 	if err := core.Decode(f.Payload, &sentCmd); err != nil {
 		t.Fatalf("decode command: %v", err)
@@ -200,7 +200,7 @@ func TestCommand_IssuedAtStamp(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode ack: %v", err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypeCommandAck, ackPayload)
+	env.tr.ControlIn <- env.SealControl(core.TypeCommandAck, ackPayload)
 
 	select {
 	case r := <-ch:

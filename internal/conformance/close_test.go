@@ -40,7 +40,7 @@ func TestClose_DrainReleasesStuck(t *testing.T) {
 	})
 
 	env.sendBatch(t, 1, "stuck-at-close", "")
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 		t.Fatalf("accepted missing: %v", r.GetLevel())
 	}
@@ -59,10 +59,10 @@ func TestClose_DrainReleasesStuck(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypeClose, closePayload)
+	env.tr.ControlIn <- env.SealControl(core.TypeClose, closePayload)
 
 	// 放弃 inflight → released(server_draining)（禁止沉默）。
-	r2 := AwaitResult(t, env.tr.Sent, 1, 3*time.Second)
+	r2 := AwaitResult(t, env, 1, 3*time.Second)
 	if r2.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_RELEASED {
 		t.Fatalf("drain result = %v, want RELEASED", r2.GetLevel())
 	}
@@ -71,7 +71,7 @@ func TestClose_DrainReleasesStuck(t *testing.T) {
 			r2.GetCode(), core.CodeName(r2.GetCode()), core.CodeServerDraining)
 	}
 	// 放弃即回收：CREDIT 帧到达。
-	c := AwaitCredit(t, env.tr.Sent, 5*time.Second)
+	c := AwaitCredit(t, env, 5*time.Second)
 	if c.GetBatches() != 1 {
 		t.Errorf("credit batches = %d, want 1（放弃项额度回收）", c.GetBatches())
 	}
@@ -107,7 +107,7 @@ func TestClose_DrainTimeoutClamp(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypeClose, closePayload)
+	env.tr.ControlIn <- env.SealControl(core.TypeClose, closePayload)
 	select {
 	case err := <-env.handleErr:
 		if err != nil {
@@ -126,9 +126,9 @@ func TestPing_Pong(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypePing, p)
+	env.tr.ControlIn <- env.SealControl(core.TypePing, p)
 
-	pongF := AwaitFrame(t, env.tr.Sent, core.TypePong, 5*time.Second)
+	pongF := AwaitFrame(t, env, core.TypePong, 5*time.Second)
 	var pong core.PongMsg
 	if err := core.Decode(pongF.Payload, &pong); err != nil {
 		t.Fatalf("decode pong: %v", err)

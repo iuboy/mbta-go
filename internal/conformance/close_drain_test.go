@@ -157,7 +157,8 @@ func (l *resultLog) waitFor(timeout time.Duration, cond func() bool) bool {
 	}
 }
 
-// closeRecorder 包装客户端管道，记录客户端写出的 CLOSE 帧载荷。
+// closeRecorder 包装客户端管道，记录客户端写出的 CLOSE 帧载荷（密封态——
+// P1-5 控制面认证使 C→S 控制帧带认证 trailer；断言侧剥固定长 trailer）。
 type closeRecorder struct {
 	*clientPipeTransport
 	mu     sync.Mutex
@@ -168,7 +169,7 @@ func newCloseRecorder(p *clientPipeTransport) *closeRecorder {
 	return &closeRecorder{clientPipeTransport: p}
 }
 
-// WriteFrame 透传并截留 CLOSE 帧。
+// WriteFrame 透传并截留 CLOSE 帧（密封态原样记录）。
 func (p *closeRecorder) WriteFrame(ctx context.Context, typ uint8, payload []byte) error {
 	if typ == core.TypeClose {
 		cp := append([]byte(nil), payload...)
@@ -179,7 +180,8 @@ func (p *closeRecorder) WriteFrame(ctx context.Context, typ uint8, payload []byt
 	return p.clientPipeTransport.WriteFrame(ctx, typ, payload)
 }
 
-// assertCloseBudget 断言客户端恰好发出一个 CLOSE，且 drain_timeout_ms == want。
+// assertCloseBudget 断言客户端恰好发出一个 CLOSE，且 drain_timeout_ms == want
+// （剥去控制面认证 trailer 后解码）。
 func (p *closeRecorder) assertCloseBudget(t *testing.T, want uint32) {
 	t.Helper()
 	p.mu.Lock()
@@ -187,8 +189,12 @@ func (p *closeRecorder) assertCloseBudget(t *testing.T, want uint32) {
 	if len(p.closes) != 1 {
 		t.Fatalf("CLOSE frames written = %d, want 1", len(p.closes))
 	}
+	wire := p.closes[0]
+	if len(wire) < core.ControlTrailerLen {
+		t.Fatalf("close payload %dB shorter than auth trailer %dB", len(wire), core.ControlTrailerLen)
+	}
 	var c core.CloseMsg
-	if err := core.Decode(p.closes[0], &c); err != nil {
+	if err := core.Decode(wire[:len(wire)-core.ControlTrailerLen], &c); err != nil {
 		t.Fatalf("decode close: %v", err)
 	}
 	if c.GetDrainTimeoutMs() != want {
@@ -229,11 +235,11 @@ func (p *deadPipe) ReadFrame(ctx context.Context) (core.Frame, error) {
 }
 
 // collectResults 读取 n 个 RESULT 帧（跳过 CREDIT 等其他帧），按 ref_seq 归并。
-func collectResults(t *testing.T, ch chan core.Frame, n int, timeout time.Duration) map[uint64]*core.Result {
+func collectResults(t *testing.T, e *testEnv, n int, timeout time.Duration) map[uint64]*core.Result {
 	t.Helper()
 	out := make(map[uint64]*core.Result, n)
 	for len(out) < n {
-		f := AwaitFrame(t, ch, core.TypeResult, timeout)
+		f := AwaitFrame(t, e, core.TypeResult, timeout)
 		var r core.Result
 		if err := core.Decode(f.Payload, &r); err != nil {
 			t.Fatalf("decode result: %v", err)
@@ -279,7 +285,7 @@ func TestClose_DataBacklogBeforeCloseIsProcessed(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypeClose, closePayload)
+	env.tr.ControlIn <- env.SealControl(core.TypeClose, closePayload)
 
 	// controlLoop 取到 CLOSE 的瞬间放行 data 面：此刻 4 帧仍是积压。
 	select {
@@ -289,7 +295,7 @@ func TestClose_DataBacklogBeforeCloseIsProcessed(t *testing.T) {
 	}
 	gtr.open()
 
-	results := collectResults(t, env.tr.Sent, backlog, 5*time.Second)
+	results := collectResults(t, env, backlog, 5*time.Second)
 	for seq := uint64(1); seq <= backlog; seq++ {
 		r := results[seq]
 		if r == nil {
@@ -427,10 +433,12 @@ func TestClose_DrainTimeoutReportsPendingAsUnknown(t *testing.T) {
 	block := make(chan struct{})
 	t.Cleanup(func() { close(block) })
 	sink := newSinkCapture()
-	env := startHandlerOnly(t, envConfig{
+	var env *testEnv // 先声明：sink 闭包在首次批次到达时捕获控制 MAC 密钥（env 已赋值）
+	env = startHandlerOnly(t, envConfig{
 		ackMode: corepb.AckMode_ACK_MODE_DURABLE,
 		// handler 扣住不返回：服务端的 sink 排空要等满预算才放弃。
 		sink: func(ctx context.Context, ev core.BatchEvent, done func(core.Outcome)) {
+			env.CaptureCtrlKeys() // teardown 前捕获控制 MAC 密钥（收尾 Wipe 后读取用）
 			sink.handler(ctx, ev, done)
 			<-block
 		},
@@ -480,7 +488,7 @@ func TestClose_DrainTimeoutReportsPendingAsUnknown(t *testing.T) {
 	pipe.assertCloseBudget(t, 1000) // 200ms clamp 到服务端下限 1s
 
 	// 服务端：排空预算（1s）耗尽后对在途项发 released(server_draining)。
-	results2 := collectResults(t, env.tr.Sent, batches, 5*time.Second)
+	results2 := collectResults(t, env, batches, 5*time.Second)
 	for seq := uint64(1); seq <= batches; seq++ {
 		r := results2[seq]
 		if r == nil || r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_RELEASED || r.GetCode() != core.CodeServerDraining {

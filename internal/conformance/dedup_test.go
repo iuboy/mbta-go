@@ -27,7 +27,7 @@ func TestDedup_InWindowDuplicate_Idempotent(t *testing.T) {
 	})
 
 	p := env.sendBatch(t, 1, "dup-batch", "corr-dup")
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 		t.Fatalf("first result level = %v, want ACCEPTED", r.GetLevel())
 	}
@@ -38,7 +38,7 @@ func TestDedup_InWindowDuplicate_Idempotent(t *testing.T) {
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 	for n := range 2 {
-		r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+		r := AwaitResult(t, env, 1, 5*time.Second)
 		if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 			t.Errorf("duplicate reply #%d level = %v, want ACCEPTED（幂等回执）", n, r.GetLevel())
 		}
@@ -67,16 +67,16 @@ func TestDedup_AfterTerminal_ReplaysStoredOutcome(t *testing.T) {
 	})
 
 	p1 := env.sendBatch(t, 1, "first", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, env, 1, 5*time.Second)
 	sink.waitEvent(t, 1, 5*time.Second) // terminal(1) 已记录
 
 	env.sendBatch(t, 2, "second", "")
-	AwaitResult(t, env.tr.Sent, 2, 5*time.Second)
+	AwaitResult(t, env, 2, 5*time.Second)
 	sink.waitEvent(t, 2, 5*time.Second) // terminal(2) 已记录，low=2
 
 	// 重发 seq=1（窗口下界以下）→ 终态环命中 → 回存储 outcome。
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p1)
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 		t.Errorf("replay result level = %v, want ACCEPTED（回存储 outcome）", r.GetLevel())
 	}
@@ -107,7 +107,7 @@ func TestDedup_BeyondWindow_Aborts(t *testing.T) {
 	env.sendBatch(t, 2, "fill-2", "")
 	env.sendBatch(t, 3, "beyond", "")
 
-	f := AwaitFrame(t, env.tr.Sent, core.TypeAbort, 5*time.Second)
+	f := AwaitFrame(t, env, core.TypeAbort, 5*time.Second)
 	var a core.AbortMsg
 	if err := core.Decode(f.Payload, &a); err != nil {
 		t.Fatalf("decode abort: %v", err)

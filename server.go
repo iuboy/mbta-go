@@ -328,7 +328,7 @@ func (s *Server) initV1Server() error {
 	cfg := quic.ServerConfig{
 		Transport:          s.cfg.V1QUIC,
 		Auth:               s.cfg.Auth,
-		Policy:             withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict),
+		Policy:             withCommands(withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict), s.cfg.Commands != nil),
 		Metrics:            s.cfg.Metrics,
 		RedirectChecker:    s.cfg.RedirectChecker,
 		OnSession:          s.cfg.OnSession,
@@ -358,7 +358,7 @@ func (s *Server) initQUICServer() error {
 	}
 	cfg := quic.ServerConfig{
 		Transport:          s.cfg.QUIC,
-		Policy:             withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict),
+		Policy:             withCommands(withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict), s.cfg.Commands != nil),
 		Auth:               s.cfg.Auth,
 		Metrics:            s.cfg.Metrics,
 		RedirectChecker:    s.cfg.RedirectChecker,
@@ -446,7 +446,7 @@ func (s *Server) initNTLSServer() error {
 	cfg := s.cfg.NTLSCfg
 	cfg.Auth = s.cfg.Auth
 	cfg.Epochs = s.epochs // facade 双监听共享
-	cfg.Policy = withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict)
+	cfg.Policy = withCommands(withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict), s.cfg.Commands != nil)
 	cfg.Metrics = s.cfg.Metrics
 	cfg.RedirectChecker = s.cfg.RedirectChecker
 	cfg.OnSession = s.cfg.OnSession
@@ -648,6 +648,16 @@ func WithCommandRegistry(reg *protocol.CommandRegistry) ServerOption {
 		sc.Commands = reg
 		return nil
 	}
+}
+
+// withCommands 把 control_commands 并入派生策略（幂等）：P1-5 裁决后该能力
+// 不在默认协商表——启用命令注册面的部署由此获得协商资格。
+func withCommands(p core.ServerPolicy, enabled bool) core.ServerPolicy {
+	if !enabled || slices.Contains(p.SupportedCapabilities, core.CapControlCommands) {
+		return p
+	}
+	p.SupportedCapabilities = append(slices.Clone(p.SupportedCapabilities), core.CapControlCommands)
+	return p
 }
 
 // NewCommandRegistry 创建运维命令注册表（配合 WithCommandRegistry 使用）。

@@ -33,7 +33,7 @@ func TestSink_DoneIdempotent(t *testing.T) {
 	})
 
 	env.sendBatch(t, 1, "idem", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second) // accepted
+	AwaitResult(t, env, 1, 5*time.Second) // accepted
 	sink.waitEvent(t, 1, 5*time.Second)
 
 	done := sink.doneOf(1)
@@ -44,7 +44,7 @@ func TestSink_DoneIdempotent(t *testing.T) {
 	done(core.Outcome{Level: core.OutcomeDurable}) // 双调：安全丢弃
 	done(core.Outcome{Level: core.OutcomeReleased, Code: core.CodeInternal})
 
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_DURABLE {
 		t.Fatalf("level = %v, want DURABLE（首次调用生效）", r.GetLevel())
 	}
@@ -80,11 +80,11 @@ func TestSink_DeadlineSynthesizesReleased(t *testing.T) {
 	})
 
 	env.sendBatch(t, 1, "stuck", "")
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 		t.Fatalf("first result = %v, want ACCEPTED", r.GetLevel())
 	}
-	r2 := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r2 := AwaitResult(t, env, 1, 5*time.Second)
 	if r2.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_RELEASED {
 		t.Fatalf("second result = %v, want RELEASED（deadline 合成）", r2.GetLevel())
 	}
@@ -93,7 +93,7 @@ func TestSink_DeadlineSynthesizesReleased(t *testing.T) {
 			r2.GetCode(), core.CodeName(r2.GetCode()), core.CodeInternal)
 	}
 	// 合成终态后额度回收（threshold=1 → CREDIT）。
-	AwaitCredit(t, env.tr.Sent, 5*time.Second)
+	AwaitCredit(t, env, 5*time.Second)
 
 	// 迟到的真实调用：安全丢弃，不得再产生 RESULT(durable)。
 	deadline := time.Now().Add(300 * time.Millisecond)
@@ -140,8 +140,8 @@ func TestSink_PanicSynthesizesReleased(t *testing.T) {
 	})
 
 	env.sendBatch(t, 1, "panic", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second) // accepted
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, env, 1, 5*time.Second) // accepted
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_RELEASED {
 		t.Fatalf("panic result = %v, want RELEASED", r.GetLevel())
 	}
@@ -151,10 +151,10 @@ func TestSink_PanicSynthesizesReleased(t *testing.T) {
 
 	// 后续 batch 正常投递（panic 不摧毁 worker/连接）。
 	env.sendBatch(t, 2, "after-panic", "")
-	AwaitResult(t, env.tr.Sent, 2, 5*time.Second) // accepted
-	sink.waitEvent(t, 1, 5*time.Second)           // seq=2 的投递（panic 的 seq=1 不投递计数）
+	AwaitResult(t, env, 2, 5*time.Second) // accepted
+	sink.waitEvent(t, 1, 5*time.Second)   // seq=2 的投递（panic 的 seq=1 不投递计数）
 	sink.callDone(2, core.Outcome{Level: core.OutcomeDurable})
-	r2 := AwaitResult(t, env.tr.Sent, 2, 5*time.Second)
+	r2 := AwaitResult(t, env, 2, 5*time.Second)
 	if r2.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_DURABLE {
 		t.Errorf("post-panic result = %v, want DURABLE", r2.GetLevel())
 	}
@@ -183,7 +183,7 @@ func TestSink_AsyncDoneAfterReturn(t *testing.T) {
 	})
 
 	env.sendBatch(t, 1, "async", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second) // accepted
+	AwaitResult(t, env, 1, 5*time.Second) // accepted
 
 	deadline := time.Now().Add(5 * time.Second)
 	for {
@@ -199,7 +199,7 @@ func TestSink_AsyncDoneAfterReturn(t *testing.T) {
 		}
 		time.Sleep(20 * time.Millisecond)
 	}
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_DURABLE {
 		t.Errorf("async done result = %v, want DURABLE", r.GetLevel())
 	}
@@ -247,7 +247,7 @@ func TestSink_QueueFull_Released(t *testing.T) {
 	for i := 0; i < fillBound && accepted < capacity; i++ {
 		seq = uint64(i + 1)
 		env.sendBatch(t, seq, "flood", "")
-		r := AwaitResult(t, env.tr.Sent, seq, 10*time.Second)
+		r := AwaitResult(t, env, seq, 10*time.Second)
 		switch r.GetLevel() {
 		case corepb.ResultLevel_RESULT_LEVEL_ACCEPTED:
 			accepted++
@@ -273,7 +273,7 @@ func TestSink_QueueFull_Released(t *testing.T) {
 	for extra := 1; extra <= 2; extra++ {
 		s := seq + uint64(extra)
 		env.sendBatch(t, s, "flood", "")
-		r := AwaitResult(t, env.tr.Sent, s, 10*time.Second)
+		r := AwaitResult(t, env, s, 10*time.Second)
 		if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_RELEASED {
 			t.Errorf("seq %d: level = %v, want RELEASED（队列已满）", s, r.GetLevel())
 		}
@@ -291,6 +291,7 @@ func TestSink_QueueFull_Released(t *testing.T) {
 			continue
 		}
 		if f.Header.Type == core.TypeResult {
+			f = env.unwrap(f) // P1-5：剥控制面认证 trailer
 			var r core.Result
 			if core.Decode(f.Payload, &r) == nil && r.GetLevel() == corepb.ResultLevel_RESULT_LEVEL_DURABLE {
 				durable.Add(1)
@@ -316,7 +317,7 @@ func TestSink_QueueByteLimit_Released(t *testing.T) {
 	})
 
 	env.sendBatch(t, 1, "too-heavy", "")
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_RELEASED {
 		t.Fatalf("level = %v, want RELEASED（字节超限不入队）", r.GetLevel())
 	}

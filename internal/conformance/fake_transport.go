@@ -10,7 +10,6 @@ import (
 	"io"
 	"net"
 	"sync"
-	"time"
 
 	"github.com/iuboy/mbta-go/core"
 	"github.com/iuboy/mbta-go/internal/protocol"
@@ -141,76 +140,4 @@ func MakeFrame(typ uint8, payload []byte) core.Frame {
 // Fatalf 接口与 testing.T/TF 的 Fatalf 兼容（避免测试 helper 绑死 *testing.T）。
 type Fatalf interface {
 	Fatalf(format string, args ...any)
-}
-
-// ReadFrame 从 Sent 通道读一帧（10s 上限）；channel 已排空关闭时 Fatal。
-func ReadFrame(t Fatalf, ch chan core.Frame) core.Frame {
-	select {
-	case f, ok := <-ch:
-		if !ok {
-			t.Fatalf("frame channel closed before a frame arrived")
-			return core.Frame{}
-		}
-		return f
-	case <-time.After(10 * time.Second):
-		t.Fatalf("timeout waiting for frame")
-		return core.Frame{}
-	}
-}
-
-// NextFrame 非致命版：timeout 内读到返回帧与 true；超时返回 false（不 Fatal，
-// 供「断言不出现」类测试使用）。
-func NextFrame(ch chan core.Frame, timeout time.Duration) (core.Frame, bool) {
-	select {
-	case f, ok := <-ch:
-		if !ok {
-			return core.Frame{}, false
-		}
-		return f, true
-	case <-time.After(timeout):
-		return core.Frame{}, false
-	}
-}
-
-// AwaitFrame 轮询 Sent 直到出现指定 type 的帧（跳过其他帧），超时 Fatal。
-func AwaitFrame(t Fatalf, ch chan core.Frame, typ uint8, timeout time.Duration) core.Frame {
-	deadline := time.After(timeout)
-	for {
-		select {
-		case f, ok := <-ch:
-			if !ok {
-				t.Fatalf("frame channel closed while waiting for type 0x%02x", typ)
-				return core.Frame{}
-			}
-			if f.Header.Type == typ {
-				return f
-			}
-		case <-deadline:
-			t.Fatalf("timeout waiting for frame type 0x%02x", typ)
-			return core.Frame{}
-		}
-	}
-}
-
-// AwaitResult 等待 ref_seq 匹配的 RESULT 帧（跳过 CREDIT 等无关帧），超时 Fatal。
-func AwaitResult(t Fatalf, ch chan core.Frame, refSeq uint64, timeout time.Duration) *core.Result {
-	f := AwaitFrame(t, ch, core.TypeResult, timeout)
-	var r core.Result
-	if err := core.Decode(f.Payload, &r); err != nil {
-		t.Fatalf("decode result: %v", err)
-	}
-	if r.GetRefSeq() != refSeq {
-		t.Fatalf("result ref_seq = %d, want %d", r.GetRefSeq(), refSeq)
-	}
-	return &r
-}
-
-// AwaitCredit 等待下一帧 CREDIT，超时 Fatal。
-func AwaitCredit(t Fatalf, ch chan core.Frame, timeout time.Duration) *core.Credit {
-	f := AwaitFrame(t, ch, core.TypeCredit, timeout)
-	var c core.Credit
-	if err := core.Decode(f.Payload, &c); err != nil {
-		t.Fatalf("decode credit: %v", err)
-	}
-	return &c
 }

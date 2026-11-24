@@ -42,7 +42,7 @@ func TestPreAuth_HandshakeDeadlineCutsUnauthenticatedPeer(t *testing.T) {
 				return
 			case <-ticker.C:
 				select {
-				case env.tr.ControlIn <- MakeFrame(core.TypePing, ping):
+				case env.tr.ControlIn <- env.SealControl(core.TypePing, ping):
 				case <-stop:
 					return
 				}
@@ -73,11 +73,11 @@ func TestPreAuth_HandshakeDeadlineNotAppliedAfterAuth(t *testing.T) {
 			t.Fatal(err)
 		}
 		select {
-		case env.tr.ControlIn <- MakeFrame(core.TypePing, ping):
+		case env.tr.ControlIn <- env.SealControl(core.TypePing, ping):
 		case <-env.done:
 			t.Fatalf("connection ended %d × budget after authentication（握手总时限被用在了认证后的连接上）", i+1)
 		}
-		pongF := AwaitFrame(t, env.tr.Sent, core.TypePong, 2*time.Second)
+		pongF := AwaitFrame(t, env, core.TypePong, 2*time.Second)
 		var pong core.PongMsg
 		if err := core.Decode(pongF.Payload, &pong); err != nil {
 			t.Fatalf("decode pong: %v", err)

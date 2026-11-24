@@ -57,12 +57,12 @@ func TestReplay_NoSessionNoCommands(t *testing.T) {
 	}
 	// 密钥确认（发一批）→ CONNECTED + 命令注册。
 	legit.sendBatch(t, 1, "key-confirmation", "")
-	AwaitResult(t, legit.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, legit, 1, 5*time.Second)
 
 	// 攻击者：新连接原样重放 HELLO 字节（无临时私钥）。
 	replay := startHandlerOnly(t, cfg)
 	replay.tr.ControlIn <- MakeFrame(core.TypeHello, captured)
-	ackF := ReadFrame(t, replay.tr.Sent)
+	ackF := ReadFrame(t, replay)
 	if ackF.Header.Type != core.TypeHelloAck {
 		t.Fatalf("replay not acknowledged: type 0x%02x", ackF.Header.Type)
 	}
@@ -85,7 +85,7 @@ func TestReplay_NoSessionNoCommands(t *testing.T) {
 			&corepb.ControlCommand{CommandId: "cmd-replay-1", Payload: []byte(`{"probe":true}`)})
 		ackCh <- err
 	}()
-	f := AwaitFrame(t, legit.tr.Sent, core.TypeCommand, 5*time.Second)
+	f := AwaitFrame(t, legit, core.TypeCommand, 5*time.Second)
 	var sentCmd corepb.ControlCommand
 	if err := core.Decode(f.Payload, &sentCmd); err != nil {
 		t.Fatalf("decode command: %v", err)
@@ -97,7 +97,7 @@ func TestReplay_NoSessionNoCommands(t *testing.T) {
 	if aerr != nil {
 		t.Fatal(aerr)
 	}
-	legit.tr.ControlIn <- MakeFrame(core.TypeCommandAck, ackPayload)
+	legit.tr.ControlIn <- legit.SealControl(core.TypeCommandAck, ackPayload)
 
 	select {
 	case err := <-ackCh:

@@ -33,7 +33,7 @@ func (h *CoreHandler) sender(ctx context.Context) func(*core.Result) {
 		if err != nil {
 			return
 		}
-		if err := SendControlFrame(ctx, h.tr, core.TypeResult, p); err != nil {
+		if err := h.sendControl(ctx, core.TypeResult, p); err != nil {
 			slog.Debug("write result failed", "error", err)
 		}
 	}
@@ -66,7 +66,7 @@ func (h *CoreHandler) flushPending() {
 		slog.Warn("encode credit failed; recovered quota stranded", "batches", b, "bytes", y, "error", err)
 		return
 	}
-	if err := SendControlFrame(context.Background(), h.tr, core.TypeCredit, p); err != nil {
+	if err := h.sendControl(context.Background(), core.TypeCredit, p); err != nil {
 		slog.Debug("write credit failed", "error", err)
 	}
 }
@@ -312,7 +312,7 @@ func (h *CoreHandler) sendResult(ctx context.Context, r *core.Result) {
 	if err != nil {
 		return
 	}
-	if err := SendControlFrame(ctx, h.tr, core.TypeResult, p); err != nil {
+	if err := h.sendControl(ctx, core.TypeResult, p); err != nil {
 		slog.Debug("write result failed", "error", err)
 	}
 }
@@ -395,7 +395,7 @@ func (h *CoreHandler) abort(ctx context.Context, code uint32, detail string) {
 	a := &core.AbortMsg{Code: code, Detail: detail}
 	p, err := core.Encode(a)
 	if err == nil {
-		_ = SendControlFrame(ctx, h.tr, core.TypeAbort, p)
+		_ = h.sendControl(ctx, core.TypeAbort, p)
 	}
 	_ = h.tr.Close()
 }

@@ -79,7 +79,7 @@ func TestDualIntegrity_SealOpenRoundtripWithMAC(t *testing.T) {
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, env.sealBatch(t, 1, "dual-integrity-payload", "corr-1", 0,
 		corepb.Compression_COMPRESSION_NONE))
 
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED || r.GetCode() != core.CodeOK {
 		t.Fatalf("result = %v/%d, want accepted/ok", r.GetLevel(), r.GetCode())
 	}
@@ -113,7 +113,7 @@ func TestDualIntegrity_TamperedMACRejected(t *testing.T) {
 	}
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_REJECTED {
 		t.Fatalf("level = %v, want REJECTED", r.GetLevel())
 	}
@@ -155,7 +155,7 @@ func TestDualIntegrity_NotNegotiated_MACFieldRejected(t *testing.T) {
 	}
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_REJECTED || r.GetCode() != core.CodeEnvelopeOpenFail {
 		t.Fatalf("result = %v/%d, want rejected/envelope_open_failed", r.GetLevel(), r.GetCode())
 	}
@@ -183,7 +183,7 @@ func TestDualIntegrity_NegotiatedButMACMissingRejected(t *testing.T) {
 	}
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_REJECTED || r.GetCode() != core.CodeEnvelopeOpenFail {
 		t.Fatalf("result = %v/%d, want rejected/envelope_open_failed (mac missing)", r.GetLevel(), r.GetCode())
 	}
@@ -201,7 +201,7 @@ func TestDualIntegrity_GMProfile(t *testing.T) {
 	}
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, env.sealBatch(t, 1, "gm-dual", "", 0,
 		corepb.Compression_COMPRESSION_NONE))
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 		t.Fatalf("level = %v, want accepted", r.GetLevel())
 	}

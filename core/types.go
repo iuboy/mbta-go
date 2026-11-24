@@ -24,6 +24,19 @@ const (
 
 // IsControlType 报告 type 是否落在 control 域（type 高位 = 0）。
 // TCP binding 依赖此位做单连接逻辑流 demux；QUIC binding 以 stream 角色放置。
+// IsRegisteredControlType 报告 typ 是否为已注册的控制域帧类型（spec §1.2
+// 注册表）。控制面认证（P1-5）只验已注册类型——未注册类型按 §1.2 语义
+// 跳过 + 计数（前向兼容面，不参与 MAC 契约）。
+func IsRegisteredControlType(t uint8) bool {
+	switch t {
+	case TypeHello, TypeHelloAck, TypeHelloNak, TypeResult, TypeCredit,
+		TypeDict, TypeCommand, TypeCommandAck, TypePing, TypePong,
+		TypeClose, TypeRedirect, TypeAbort:
+		return true
+	}
+	return false
+}
+
 func IsControlType(t uint8) bool { return t&0x80 == 0 }
 
 // IsDataType 报告 type 是否落在 data 域（type 高位 = 1）。

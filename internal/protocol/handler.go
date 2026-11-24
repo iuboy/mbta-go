@@ -122,8 +122,9 @@ type CoreHandler struct {
 	expiresAt     atomic.Int64
 	helloFailures atomic.Int32
 
-	keys    atomic.Pointer[core.SessionKeys]
-	negCaps atomic.Value // []string selected capabilities
+	keys     atomic.Pointer[core.SessionKeys]
+	ctrlAuth atomic.Pointer[ControlAuth] // 控制面认证（handleHello 派生密钥后置位）
+	negCaps  atomic.Value                // []string selected capabilities
 
 	// credit 模型 B（服务端权威）。
 	credit        *core.CreditManager // 准入/去重/守恒单一真相（根治版：grant 令牌化）
@@ -286,6 +287,8 @@ func (h *CoreHandler) Handle(ctx context.Context) error {
 		if k := h.keys.Load(); k != nil {
 			k.Wipe()
 		}
+		// 控制认证密钥不在此终结：flush 定时器可在 Handle 返回后才触发
+		// CREDIT 发送（副本生存期 = handler 生命周期，见 ControlAuth doc）。
 	}
 	return err
 }
@@ -311,6 +314,20 @@ func (h *CoreHandler) controlLoop(ctx context.Context) error {
 				slog.Debug("pre-auth handshake deadline exceeded; closing connection")
 			}
 			return core.WrapError(core.ErrCodeProtocolError, "read control frame", err)
+		}
+		// 控制面认证（P1-5）：密钥派生后，C→S 控制帧（除 HELLO——其本身是
+		// 密钥前提）一律验 trailer；失败 = control_auth_bad 拆连（维护者
+		// 裁决：控制面完整性破坏即会话不可信）。
+		if a := h.ctrlAuth.Load(); a != nil && a.enabled() &&
+			f.Header.Type != core.TypeHello && core.IsRegisteredControlType(f.Header.Type) {
+			payload, uerr := a.Unwrap(f.Header.Type, f.Payload)
+			if uerr != nil {
+				slog.Warn("control frame auth failed; tearing down",
+					"session", sessionLog(h.getSessionID()), "error", uerr)
+				h.abort(ctx, core.CodeControlAuthBad, "control auth failed")
+				return core.NewError(core.ErrCodeControlAuthBad, "control frame auth failed")
+			}
+			f.Payload = payload
 		}
 		// CLOSE/ABORT 的返回值直接决定连接收尾；其余帧继续循环。
 		done, err := h.handleControlFrame(ctx, f)
@@ -468,6 +485,7 @@ func (h *CoreHandler) handleHello(ctx context.Context, payload []byte) error {
 		return kerr
 	}
 	h.keys.Store(keys)
+	h.ctrlAuth.Store(NewControlAuth(hello.GetProfile(), keys.S2CCtrlMACKey, keys.C2SCtrlMACKey))
 
 	// 会话状态。
 	h.handshakeMu.Lock()
@@ -538,7 +556,7 @@ func (h *CoreHandler) handleHello(ctx context.Context, payload []byte) error {
 		if info, redirect := h.config.RedirectChecker(ctx); redirect {
 			if core.ValidateHostPort(info.LeaderAddr) == nil {
 				rp, _ := core.Encode(&core.Redirect{LeaderAddr: info.LeaderAddr, LeaderId: info.LeaderID})
-				if serr := SendControlFrame(ctx, h.tr, core.TypeRedirect, rp); serr != nil {
+				if serr := h.sendControl(ctx, core.TypeRedirect, rp); serr != nil {
 					slog.Warn("send redirect failed", "error", serr)
 				}
 				return core.NewError(core.ErrCodeProtocolError, "client redirected")
@@ -647,7 +665,7 @@ func (h *CoreHandler) maybeSendDict(ctx context.Context, selected []string) erro
 	if err != nil {
 		return core.WrapError(core.ErrCodeInternal, "encode dict", err)
 	}
-	if err := SendControlFrame(ctx, h.tr, core.TypeDict, payload); err != nil {
+	if err := h.sendControl(ctx, core.TypeDict, payload); err != nil {
 		return core.WrapError(core.ErrCodeProtocolError, "write dict", err)
 	}
 	return nil
@@ -691,7 +709,7 @@ func (h *CoreHandler) sendCommand(cmd *corepb.ControlCommand) error {
 	}
 	ctx, cancel := context.WithTimeout(context.Background(), controlWriteTimeout)
 	defer cancel()
-	return SendControlFrame(ctx, h.tr, core.TypeCommand, payload)
+	return h.sendControl(ctx, core.TypeCommand, payload)
 }
 
 // resolveAck 将命令应答分发给等待中的发送方（controlLoop COMMAND_ACK case
@@ -739,7 +757,7 @@ func (h *CoreHandler) handlePing(ctx context.Context, payload []byte) {
 		slog.Debug("encode pong failed", "error", err)
 		return
 	}
-	if err := SendControlFrame(ctx, h.tr, core.TypePong, p); err != nil {
+	if err := h.sendControl(ctx, core.TypePong, p); err != nil {
 		slog.Debug("write pong failed", "error", err)
 	}
 }
@@ -857,6 +875,24 @@ func (h *CoreHandler) noteDataProgress() {
 }
 
 // sendNak 发送握手拒绝（未认证维度单一代码；detail 不透传）。
+// SessionKeys 返回当前会话密钥的活引用（诊断与一致性测试专用——密钥日程
+// 跨实现一致性的最强断言面；调用方不得写回）。未握手时返回 nil。
+func (h *CoreHandler) SessionKeys() *core.SessionKeys {
+	return h.keys.Load()
+}
+
+// sendControl 密封并发送一个控制帧（控制面认证收口，P1-5）。密钥未就绪时
+// 退化为裸发（pre-auth 豁免面：调用方约定 HELLO/HELLO_NAK/HELLO_ACK 不走本
+// 方法，其余控制帧仅在密钥派生后产生）。
+func (h *CoreHandler) sendControl(ctx context.Context, typ uint8, payload []byte) error {
+	if a := h.ctrlAuth.Load(); a != nil && a.enabled() {
+		return a.Send(ctx, func(ctx context.Context, typ uint8, payload []byte) error {
+			return SendControlFrame(ctx, h.tr, typ, payload)
+		}, typ, payload)
+	}
+	return SendControlFrame(ctx, h.tr, typ, payload)
+}
+
 func (h *CoreHandler) sendNak(ctx context.Context, code uint32, retryable bool, retryMs uint32) {
 	na := &core.HelloNak{Code: code, Retryable: retryable, RetryHintMs: retryMs}
 	p, err := core.Encode(na)

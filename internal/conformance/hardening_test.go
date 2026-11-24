@@ -48,7 +48,7 @@ func TestHandshake_OversizeHelloRejectedBeforeDecode(t *testing.T) {
 	}
 	env.tr.ControlIn <- MakeFrame(core.TypeHello, payload)
 
-	nakF := ReadFrame(t, env.tr.Sent)
+	nakF := ReadFrame(t, env)
 	if nakF.Header.Type != core.TypeHelloNak {
 		t.Fatalf("expected HELLO_NAK for oversize HELLO, got type 0x%02x", nakF.Header.Type)
 	}
@@ -91,7 +91,7 @@ func TestHandshake_MetaEntriesCapped(t *testing.T) {
 	}
 	env.tr.ControlIn <- MakeFrame(core.TypeHello, payload)
 
-	nakF := ReadFrame(t, env.tr.Sent)
+	nakF := ReadFrame(t, env)
 	if nakF.Header.Type != core.TypeHelloNak {
 		t.Fatalf("expected HELLO_NAK for meta flood, got type 0x%02x", nakF.Header.Type)
 	}
@@ -110,7 +110,7 @@ func TestBatch_CorrelationLengthCapped(t *testing.T) {
 	env := startEnv(t, envConfig{})
 	env.sendBatch(t, 1, "corr-too-long", strings.Repeat("c", core.MaxBatchCorrelationLen+1))
 
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_REJECTED {
 		t.Fatalf("result level = %v, want REJECTED", r.GetLevel())
 	}
@@ -165,7 +165,7 @@ func TestFrame_WrongDomainOnControlAborts(t *testing.T) {
 	env := startEnv(t, envConfig{})
 	env.tr.ControlIn <- MakeFrame(core.TypeBatch, []byte("data-domain-on-control"))
 
-	f := AwaitFrame(t, env.tr.Sent, core.TypeAbort, 5*time.Second)
+	f := AwaitFrame(t, env, core.TypeAbort, 5*time.Second)
 	var ab core.AbortMsg
 	if err := core.Decode(f.Payload, &ab); err != nil {
 		t.Fatal(err)
@@ -189,7 +189,7 @@ func TestFrame_WrongDomainOnDataAborts(t *testing.T) {
 	env := startEnv(t, envConfig{})
 	env.tr.DataIn <- MakeFrame(core.TypePing, []byte{})
 
-	f := AwaitFrame(t, env.tr.Sent, core.TypeAbort, 5*time.Second)
+	f := AwaitFrame(t, env, core.TypeAbort, 5*time.Second)
 	var ab core.AbortMsg
 	if err := core.Decode(f.Payload, &ab); err != nil {
 		t.Fatal(err)
@@ -211,9 +211,9 @@ func TestFrame_UnknownTypesSkippedForwardCompat(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypePing, ping)
+	env.tr.ControlIn <- env.SealControl(core.TypePing, ping)
 
-	pongF := AwaitFrame(t, env.tr.Sent, core.TypePong, 5*time.Second)
+	pongF := AwaitFrame(t, env, core.TypePong, 5*time.Second)
 	var pong core.PongMsg
 	if err := core.Decode(pongF.Payload, &pong); err != nil {
 		t.Fatal(err)

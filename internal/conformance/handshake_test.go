@@ -14,6 +14,7 @@ import (
 	"fmt"
 	"slices"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -113,16 +114,24 @@ func (c *envConfig) normalize() {
 
 // testEnv 是一次完整握手后的测试环境。
 type testEnv struct {
-	tr        *FakeTransport
-	handler   *protocol.CoreHandler
-	cfg       envConfig
-	keys      *core.SessionKeys // 测试侧派生（与服务端一致——经 finished + Envelope 互验）
-	ack       *core.HelloAck
-	hello     *core.Hello
-	thHello   []byte
-	zz        []byte // ECDH 共享秘密（dual_integrity 追加派生用）
-	sessionID []byte
-	handleErr chan error // CoreHandler.Handle 的返回值
+	tr      *FakeTransport
+	handler *protocol.CoreHandler
+	cfg     envConfig
+	keys    *core.SessionKeys // 测试侧派生（与服务端一致——经 finished + Envelope 互验）
+	ctrlSeq atomic.Uint64     // 测试注入 C→S 控制帧的序号源（严格递增配套）
+	// ctrlKeysSnap 是控制面 MAC 密钥的首见快照（P1-5）：cc 自行握手的用例
+	// 没有 env.keys，经 handler 诊断面取；快照防收尾 Wipe 后读到零值。
+	// sink goroutine（CaptureCtrlKeys）与测试 goroutine（unwrap/SealControl）
+	// 并发访问——ctrlKeysMu 保护。
+	ctrlKeysMu sync.Mutex
+	s2cCtrlKey []byte
+	c2sCtrlKey []byte
+	ack        *core.HelloAck
+	hello      *core.Hello
+	thHello    []byte
+	zz         []byte // ECDH 共享秘密（dual_integrity 追加派生用）
+	sessionID  []byte
+	handleErr  chan error // CoreHandler.Handle 的返回值
 	// done 在 Handle 返回后关闭：测试可以先等它再取 handleErr，不必消费
 	// handleErr 本身（消费后 t.Cleanup 的等待会白等满预算）。
 	done chan struct{}
@@ -250,7 +259,7 @@ func completeHandshake(t *testing.T, env *testEnv, cfg envConfig) {
 	env.tr.ControlIn <- MakeFrame(core.TypeHello, payload)
 
 	// --- HELLO_ACK + 客户端独立密钥日程 ---
-	ackF := ReadFrame(t, env.tr.Sent)
+	ackF := ReadFrame(t, env)
 	if ackF.Header.Type != core.TypeHelloAck {
 		t.Fatalf("expected HELLO_ACK, got type 0x%02x", ackF.Header.Type)
 	}
@@ -333,8 +342,72 @@ func makeOTLPPayload(t *testing.T, n int, body string) []byte {
 	return wire
 }
 
+// unwrap 脱封服务端 S→C 控制帧的认证 trailer（P1-5）。豁免面（HELLO/ACK/NAK）
+// 原样返回；测试侧密钥缺失（cc 自行握手的用例）时经 handler 诊断面取服务端
+// 密钥（两侧派生恒一致——finished 互验即证）。
+func (e *testEnv) unwrap(f core.Frame) core.Frame {
+	if e.keys == nil && e.handler == nil {
+		return f
+	}
+	if !core.IsControlType(f.Header.Type) {
+		return f
+	}
+	switch f.Header.Type {
+	case core.TypeHello, core.TypeHelloAck, core.TypeHelloNak:
+		return f
+	}
+	s2cKey, _ := e.ctrlKeyPair()
+	if s2cKey == nil {
+		return f
+	}
+	payload, _, err := core.OpenControlFrame(e.cfg.profile, s2cKey, f.Header.Type, f.Payload)
+	if err != nil {
+		// unwrap 失败静默回退原帧：调用方按类型自行处置（本套件断言侧对
+		// 已密封帧的解码失败即测试失败，负路径测试显式走密钥面）。
+		return f
+	}
+	f.Payload = payload
+	return f
+}
+
+// CaptureCtrlKeys 捕获控制面 MAC 密钥快照（cc 自行握手的用例专用：这类用例
+// 的 env.keys 为 nil，且服务端收尾会 Wipe 基础密钥——必须在 teardown 前调用，
+// sink 闭包首个批次到达时是天然时机）。
+func (e *testEnv) CaptureCtrlKeys() {
+	e.ctrlKeysMu.Lock()
+	defer e.ctrlKeysMu.Unlock()
+	if e.s2cCtrlKey != nil || e.handler == nil {
+		return
+	}
+	if k := e.handler.SessionKeys(); k != nil {
+		e.s2cCtrlKey = append([]byte(nil), k.S2CCtrlMACKey...)
+		e.c2sCtrlKey = append([]byte(nil), k.C2SCtrlMACKey...)
+	}
+}
+
+// ctrlKeyPair 返回快照密钥（惰性捕获；调用方不得写回）。
+func (e *testEnv) ctrlKeyPair() (s2c, c2s []byte) {
+	e.CaptureCtrlKeys()
+	e.ctrlKeysMu.Lock()
+	defer e.ctrlKeysMu.Unlock()
+	return e.s2cCtrlKey, e.c2sCtrlKey
+}
+
+// SealControl 密封一个测试注入的 C→S 控制帧（模拟 agent 发送——与服务端
+// 接收侧的严格递增 seq 判定配套）。密钥未就绪（pre-auth 注入面：服务端
+// 门控对无密钥会话跳过校验）时降级为裸帧。
+func (e *testEnv) SealControl(typ uint8, payload []byte) core.Frame {
+	_, c2sKey := e.ctrlKeyPair()
+	if c2sKey == nil {
+		return MakeFrame(typ, payload)
+	}
+	seq := e.ctrlSeq.Add(1)
+	return MakeFrame(typ, core.SealControlFrame(e.cfg.profile, c2sKey, typ, payload, seq))
+}
+
 // sealBatch 用握手派生密钥封装一个 batch：seq 为 Envelope/Batch 共用序号，
 // innerSeqOverride 非零时制造 Envelope.seq ≠ Batch.seq（负路径测试）。
+
 func (e *testEnv) sealBatch(t *testing.T, seq uint64, body, corr string, innerSeqOverride uint64, comp corepb.Compression) []byte {
 	t.Helper()
 	inner := seq
@@ -522,7 +595,7 @@ func TestHandshake_WrongToken_NAKAuthFailed(t *testing.T) {
 	cfg.normalize()
 	env := startEnvWithToken(t, cfg, "wrong-token-000") // 握手本身注入坏 token
 
-	nakF := ReadFrame(t, env.tr.Sent)
+	nakF := ReadFrame(t, env)
 	if nakF.Header.Type != core.TypeHelloNak {
 		t.Fatalf("expected HELLO_NAK, got type 0x%02x", nakF.Header.Type)
 	}
@@ -556,7 +629,7 @@ func TestHandshake_WrongToken_NAKAuthFailed(t *testing.T) {
 		t.Fatalf("encode hello: %v", err)
 	}
 	env.tr.ControlIn <- MakeFrame(core.TypeHello, payload)
-	ackF := ReadFrame(t, env.tr.Sent)
+	ackF := ReadFrame(t, env)
 	if ackF.Header.Type != core.TypeHelloAck {
 		t.Fatalf("corrected HELLO rejected: type 0x%02x (NAK 不应拆连接)", ackF.Header.Type)
 	}
@@ -584,7 +657,7 @@ func TestHandshake_DuplicateHello_Rejected(t *testing.T) {
 	}
 	env.tr.ControlIn <- MakeFrame(core.TypeHello, payload)
 
-	nakF := ReadFrame(t, env.tr.Sent)
+	nakF := ReadFrame(t, env)
 	if nakF.Header.Type != core.TypeHelloNak {
 		t.Fatalf("expected HELLO_NAK for duplicate HELLO, got type 0x%02x", nakF.Header.Type)
 	}
@@ -628,7 +701,7 @@ func TestHandshake_BadEphLength_NAK(t *testing.T) {
 	}
 	env.tr.ControlIn <- MakeFrame(core.TypeHello, payload)
 
-	nakF := ReadFrame(t, env.tr.Sent)
+	nakF := ReadFrame(t, env)
 	if nakF.Header.Type != core.TypeHelloNak {
 		t.Fatalf("expected HELLO_NAK, got type 0x%02x", nakF.Header.Type)
 	}
@@ -689,4 +762,83 @@ func startEnvWithToken(t *testing.T, cfg envConfig, helloToken string) *testEnv 
 	env.hello = hello
 	env.thHello = thHello
 	return env
+}
+
+// ReadFrame 从 env 的 Sent 通道读一帧并脱封（10s 上限）；channel 已排空
+// 关闭时 Fatal。
+func ReadFrame(t Fatalf, e *testEnv) core.Frame {
+	return e.unwrap(ReadFrameRaw(t, e.tr.Sent))
+}
+
+// ReadFrameRaw 读原始帧（不脱封——预认证面与豁免面用）。
+func ReadFrameRaw(t Fatalf, ch chan core.Frame) core.Frame {
+	select {
+	case f, ok := <-ch:
+		if !ok {
+			t.Fatalf("frame channel closed before a frame arrived")
+			return core.Frame{}
+		}
+		return f
+	case <-time.After(10 * time.Second):
+		t.Fatalf("timeout waiting for frame")
+		return core.Frame{}
+	}
+}
+
+// NextFrame 非致命版：timeout 内读到返回帧与 true；超时返回 false（不 Fatal，
+// 供「断言不出现」类测试使用）。
+func NextFrame(ch chan core.Frame, timeout time.Duration) (core.Frame, bool) {
+	select {
+	case f, ok := <-ch:
+		if !ok {
+			return core.Frame{}, false
+		}
+		return f, true
+	case <-time.After(timeout):
+		return core.Frame{}, false
+	}
+}
+
+// AwaitFrame 轮询 env 的 Sent 直到出现指定 type 的帧（跳过其他帧，逐帧脱封），
+// 超时 Fatal。
+func AwaitFrame(t Fatalf, e *testEnv, typ uint8, timeout time.Duration) core.Frame {
+	deadline := time.After(timeout)
+	for {
+		select {
+		case f, ok := <-e.tr.Sent:
+			if !ok {
+				t.Fatalf("frame channel closed while waiting for type 0x%02x", typ)
+				return core.Frame{}
+			}
+			if f.Header.Type == typ {
+				return e.unwrap(f)
+			}
+		case <-deadline:
+			t.Fatalf("timeout waiting for frame type 0x%02x", typ)
+			return core.Frame{}
+		}
+	}
+}
+
+// AwaitResult 等待 ref_seq 匹配的 RESULT 帧（跳过 CREDIT 等无关帧），超时 Fatal。
+func AwaitResult(t Fatalf, e *testEnv, refSeq uint64, timeout time.Duration) *core.Result {
+	f := AwaitFrame(t, e, core.TypeResult, timeout)
+	var r core.Result
+	if err := core.Decode(f.Payload, &r); err != nil {
+		t.Fatalf("decode result: %v", err)
+	}
+	if r.GetRefSeq() != refSeq {
+		t.Fatalf("result ref_seq = %d, want %d", r.GetRefSeq(), refSeq)
+	}
+	return &r
+}
+
+// AwaitCredit 等待下一帧 CREDIT，超时 Fatal。
+func AwaitCredit(t Fatalf, e *testEnv, timeout time.Duration) *core.Credit {
+	f := AwaitFrame(t, e, core.TypeCredit, timeout)
+	var c core.Credit
+	if err := core.Decode(f.Payload, &c); err != nil {
+		t.Fatalf("decode credit: %v", err)
+	}
+	return &c
 }

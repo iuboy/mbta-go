@@ -22,7 +22,7 @@ func TestRedirect_IssuedAfterHandshake(t *testing.T) {
 		return core.RedirectInfo{LeaderAddr: "10.0.0.1:7400", LeaderID: "leader-a"}, true
 	}})
 
-	f := ReadFrame(t, env.tr.Sent)
+	f := ReadFrame(t, env)
 	if f.Header.Type != core.TypeRedirect {
 		t.Fatalf("expected REDIRECT, got type 0x%02x", f.Header.Type)
 	}
@@ -57,9 +57,9 @@ func TestRedirect_InvalidAddrIgnoredConnectionAlive(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode ping: %v", err)
 	}
-	env.tr.ControlIn <- MakeFrame(core.TypePing, ping)
+	env.tr.ControlIn <- env.SealControl(core.TypePing, ping)
 
-	f := ReadFrame(t, env.tr.Sent)
+	f := ReadFrame(t, env)
 	if f.Header.Type != core.TypePong {
 		t.Fatalf("expected PONG (connection alive), got type 0x%02x", f.Header.Type)
 	}
@@ -94,7 +94,7 @@ func TestRedirect_ClientDispatchSingleFlight(t *testing.T) {
 	}
 	// 经 Sent 通道注入（clientPipeTransport.ReadFrame 的消费源）——与
 	// ReadControlLoop 的真实到达路径一致。
-	pipe.tr.Sent <- MakeFrame(core.TypeRedirect, rd)
+	pipe.tr.Sent <- pipe.SealToClient(core.TypeRedirect, rd)
 
 	select {
 	case p := <-got:
@@ -107,7 +107,7 @@ func TestRedirect_ClientDispatchSingleFlight(t *testing.T) {
 	}
 
 	// 单飞行：handler 未返回期间第二帧到达 → 丢弃（不排队、不并发回调）。
-	pipe.tr.Sent <- MakeFrame(core.TypeRedirect, rd)
+	pipe.tr.Sent <- pipe.SealToClient(core.TypeRedirect, rd)
 	select {
 	case p := <-got:
 		t.Errorf("duplicate REDIRECT dispatched while handler in flight, want dropped (got %q)", p)
@@ -129,7 +129,7 @@ func TestRedirect_ClientHandlerPanicRecovered(t *testing.T) {
 	if err != nil {
 		t.Fatalf("encode redirect: %v", err)
 	}
-	pipe.tr.Sent <- MakeFrame(core.TypeRedirect, rd)
+	pipe.tr.Sent <- pipe.SealToClient(core.TypeRedirect, rd)
 
 	// panic 后连接存活：客户端仍可发送（SendBatch 成功返回 seq）。
 	if cc.State() != core.StateReady {

@@ -28,7 +28,7 @@ func TestBatch_AcceptedOnly_TerminalAndCredit(t *testing.T) {
 
 	env.sendBatch(t, 1, "hello-batch", "corr-1")
 
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 		t.Errorf("result level = %v, want ACCEPTED", r.GetLevel())
 	}
@@ -38,7 +38,7 @@ func TestBatch_AcceptedOnly_TerminalAndCredit(t *testing.T) {
 	if r.GetCorrelation() != "corr-1" {
 		t.Errorf("correlation = %q, want echo corr-1", r.GetCorrelation())
 	}
-	c := AwaitCredit(t, env.tr.Sent, 5*time.Second)
+	c := AwaitCredit(t, env, 5*time.Second)
 	if c.GetBatches() != 1 {
 		t.Errorf("credit batches = %d, want 1（accepted_only：accepted 即终态并回收）", c.GetBatches())
 	}
@@ -69,7 +69,7 @@ func TestSink_DecodedSupply(t *testing.T) {
 	sink := newSinkCapture()
 	env := startEnv(t, envConfig{sink: sink.handler})
 	env.sendBatch(t, 1, "decoded-batch", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, env, 1, 5*time.Second)
 
 	ev := sink.waitEvent(t, 1, 5*time.Second)
 	if ev.Logs == nil {
@@ -95,7 +95,7 @@ func TestBatch_Durable_TwoPhaseSettlement(t *testing.T) {
 	env.sendBatch(t, 1, "durable-batch", "corr-d")
 
 	// 第一阶段：accepted（中间态）。
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 		t.Fatalf("first result level = %v, want ACCEPTED", r.GetLevel())
 	}
@@ -108,11 +108,11 @@ func TestBatch_Durable_TwoPhaseSettlement(t *testing.T) {
 
 	// 第二阶段：done(Durable) → RESULT(durable) + CREDIT。
 	sink.callDone(1, core.Outcome{Level: core.OutcomeDurable})
-	r2 := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r2 := AwaitResult(t, env, 1, 5*time.Second)
 	if r2.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_DURABLE {
 		t.Errorf("second result level = %v, want DURABLE", r2.GetLevel())
 	}
-	c := AwaitCredit(t, env.tr.Sent, 5*time.Second)
+	c := AwaitCredit(t, env, 5*time.Second)
 	if c.GetBatches() != 1 {
 		t.Errorf("credit batches = %d, want 1（durable 终态回收）", c.GetBatches())
 	}
@@ -133,10 +133,10 @@ func TestResult_CorrelationEcho(t *testing.T) {
 			sink:                 sink.handler,
 		})
 		env.sendBatch(t, 1, "corr-path", "corr-durable")
-		AwaitResult(t, env.tr.Sent, 1, 5*time.Second) // accepted（echo 正常）
+		AwaitResult(t, env, 1, 5*time.Second) // accepted（echo 正常）
 		sink.waitEvent(t, 1, 5*time.Second)
 		sink.callDone(1, core.Outcome{Level: core.OutcomeDurable})
-		r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+		r := AwaitResult(t, env, 1, 5*time.Second)
 		if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_DURABLE {
 			t.Fatalf("level = %v, want DURABLE", r.GetLevel())
 		}
@@ -153,10 +153,10 @@ func TestResult_CorrelationEcho(t *testing.T) {
 			sink:                 sink.handler,
 		})
 		p := env.sendBatch(t, 1, "corr-dup", "corr-duplicate")
-		AwaitResult(t, env.tr.Sent, 1, 5*time.Second) // accepted
-		sink.waitEvent(t, 1, 5*time.Second)           // 在途（done 未调）
+		AwaitResult(t, env, 1, 5*time.Second) // accepted
+		sink.waitEvent(t, 1, 5*time.Second)   // 在途（done 未调）
 		env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
-		r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+		r := AwaitResult(t, env, 1, 5*time.Second)
 		if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED {
 			t.Fatalf("duplicate reply level = %v, want ACCEPTED", r.GetLevel())
 		}
@@ -177,7 +177,7 @@ func TestBatch_Rejected_EnvelopeSeqMismatch(t *testing.T) {
 	p := env.sealBatch(t, 2, "mismatch", "", 5, corepb.Compression_COMPRESSION_NONE) // env=2, batch=5
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 
-	r := AwaitResult(t, env.tr.Sent, 2, 2*time.Second)
+	r := AwaitResult(t, env, 2, 2*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_REJECTED {
 		t.Errorf("level = %v, want REJECTED", r.GetLevel())
 	}
@@ -208,7 +208,7 @@ func TestBatch_Rejected_EnvelopeOpenFail(t *testing.T) {
 	}
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 
-	r := AwaitResult(t, env.tr.Sent, 3, 2*time.Second)
+	r := AwaitResult(t, env, 3, 2*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_REJECTED {
 		t.Errorf("level = %v, want REJECTED", r.GetLevel())
 	}
@@ -244,7 +244,7 @@ func TestBatch_Rejected_TooLarge(t *testing.T) {
 	}
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 
-	r := AwaitResult(t, env.tr.Sent, 4, 2*time.Second)
+	r := AwaitResult(t, env, 4, 2*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_REJECTED {
 		t.Errorf("level = %v, want REJECTED", r.GetLevel())
 	}
@@ -262,7 +262,7 @@ func TestBatch_RawSink(t *testing.T) {
 		sink:     sink.handler,
 	})
 	env.sendBatch(t, 1, "raw-batch", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, env, 1, 5*time.Second)
 
 	ev := sink.waitEvent(t, 1, 5*time.Second)
 	if len(ev.Raw) == 0 {
@@ -301,7 +301,7 @@ func TestBatch_AllCompressions_HandlerPath(t *testing.T) {
 			p := env.sealBatch(t, 1, body, "corr-comp", 0, comp)
 			env.tr.DataIn <- MakeFrame(core.TypeBatch, p)
 
-			r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+			r := AwaitResult(t, env, 1, 5*time.Second)
 			if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED || r.GetCode() != core.CodeOK {
 				t.Fatalf("%v: result = %v/%d, want accepted/ok", comp, r.GetLevel(), r.GetCode())
 			}

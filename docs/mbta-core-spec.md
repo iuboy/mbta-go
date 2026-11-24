@@ -103,6 +103,26 @@ r3 是**直接在 v1 代码库上的原地破坏性重构**，不引入新的线
 - 新类型只能追加（append-only），且 MUST 先经 capability 协商再使用（§12.1）。
 - 未在本表注册的 type：接收端 MUST 跳过 payload + 计数 + 日志（帧自定界使跳过安全），MUST NOT 拆连接。
 
+#### 1.2a 控制帧认证 trailer（P1-5 完整解）
+
+握手完成后的控制域帧（§1.2 注册类型）payload 后附认证 trailer：
+
+```
+trailer = seq(8B BE) ‖ mac(12B)
+mac     = HMAC(profileHash, ctrl_mac_key, frame_type ‖ payload ‖ seq)[:12]
+```
+
+- 方向密钥：C→S 用 `c2s_ctrl_mac_key`、S→C 用 `s2c_ctrl_mac_key`（§2.3a）。
+- seq 双向独立、从 1 单调递增：控制帧走可靠有序通道且发送侧串行化，接收侧
+  **严格递增**判定即防重放；非递增 = `control_auth_bad`。
+- 豁免面（不附 trailer）：C→S 的 HELLO（密钥尚未派生）；S→C 的 HELLO_NAK
+  （认证失败语义）；S→C 的 HELLO_ACK（由 finished MAC 认证）。未注册类型
+  按 §1.2 跳过语义处置（前向兼容面，不参与 MAC 契约）。数据域帧不涉
+  （Envelope 已有 AEAD）。
+- 校验失败（trailer 缺失/长度不足/MAC 不匹配/seq 重放）= `control_auth_bad`
+  **拆连**（fail-closed——控制面完整性破坏即会话不可信）。
+- 发送侧 seq 分配与 transport 提交同锁（wire 顺序 = seq 顺序是该判定前提）。
+
 ### 1.3 flags：冻结面
 
 - r3 首版 flags 的全部 8 位均为保留位，**无任何定义语义**。压缩标识位于 Envelope 内（载荷属性，必须在 AEAD 覆盖内，§4.1），不在帧层。
@@ -185,6 +205,21 @@ finished     = HMAC(H, key = handshake_key, msg = th_full)
 - c2s_key：BATCH/DGRAM 的 Envelope AEAD 密钥（客户端加密、服务端解密，两侧用同一把——本协议数据面单向 c→s）。
 - nonce_prefix_c：数据面 nonce 前缀；nonce_prefix_s：预留。
 - HKDF info 串固定为 `"mbta/psk"` 与 `"mbta/split"`（无版本后缀——版本由 ALPN 与 transcript 承担）。
+
+#### 2.3a 控制平面认证密钥（P1-5 完整解）
+
+控制帧认证（§1 trailer）的双向 HMAC 密钥由 psk_ck 追加 Expand 派生，**不改
+split 布局**（与 `mbta/dual` 同模式，恒派生、无能力门）：
+
+```
+c2s_ctrl_mac_key = HKDF-Expand(profileHash, psk_ck, "mbta/ctrl-c2s", HMACKeyLen)
+s2c_ctrl_mac_key = HKDF-Expand(profileHash, psk_ck, "mbta/ctrl-s2c", HMACKeyLen)
+```
+
+双向独立——方向混淆 = MAC 必然不匹配。生存期：控制认证密钥副本由协议层
+ControlAuth 持有（收尾回执在 SessionKeys 擦除后仍须密封），其终结与 handler
+生命周期一致（无显式清零点——CREDIT 攒批 flush 定时器可在 Handle 返回后触发
+发送，不存在「此后无控制帧」的保证；副本随 handler 对象回收）。
 
 ### 2.4 token_proof 的服务端验证
 
@@ -621,6 +656,7 @@ Result{ ref_seq, level, code, detail, retry_hint_ms, correlation(echo) }
 | 40 | internal | 服务端 | 服务端 reaper 合成 released 时使用 |
 | 41 | unavailable | 服务端 | 服务端不可用 |
 | 42 | protocol_error | 服务端 | 通用协议违规（未知 flags / 类型错域等） |
+| 43 | control_auth_bad | 数据 | 控制帧 MAC 校验失败 / seq 重放（§1.2a）——拆连 |
 
 - 全部枚举字段（profile / ack_mode / level / compression / encoding / kind）用 proto enum，wire 上不传字符串；零值 UNSPECIFIED 接收端 MUST 拒绝。
 - 名称仅日志用途，不上 wire；数值稳定可直作 metrics label。
@@ -653,7 +689,7 @@ Result{ ref_seq, level, code, detail, retry_hint_ms, correlation(echo) }
 | `trace_context` | **Deprecated（2026-11-24 批次 2）**：旧模型 Batch.trace 已随 SignalBatch 删除，W3C 上下文改经直通承载（Span 原生字段 / 约定属性，附录 B.1）。常量保留（append-only），协商选中后无效果 |
 | `datagram` | binding 提供不可靠通道，DGRAM 可用 |
 | `cbor` | **Deprecated（2026-11-24 批次 2）**：CBOR codec 与 SignalBatch 模型一并删除，payload 仅 OTLP proto 编码（§4.3a）。常量保留（append-only），协商选中后无效果 |
-| `control_commands` | 运维命令通道可用：协商选中后服务端可发 COMMAND（0x23），agent MUST 回 COMMAND_ACK（0x24）；未选中时服务端 MUST NOT 下发命令。注册表默认策略含此能力，facade 经 `WithCommandRegistry` 启用注册面 |
+| `control_commands` | 运维命令通道可用：协商选中后服务端可发 COMMAND（0x23），agent MUST 回 COMMAND_ACK（0x24）；未选中时服务端 MUST NOT 下发命令。**默认不在协商表**（P1-5 完整解裁决：命令是放大面）——facade `WithCommandRegistry` 启用注册面时注入协商资格 |
 | `profiles` | 允许直通 Batch 承载 OTLP Profiles 信号（Development）。默认关闭：注册进 KnownCaps（客户端可合法宣告），但不在 DefaultServerPolicy——服务端以策略显式加入才协商启用 |
 | `dual_integrity` | Envelope 追加外层 HMAC（Envelope.mac，§4.3）：`HMAC(profileHash, DualMACKey, AD‖ciphertext)`，DualMACKey 由 psk_ck 追加 Expand（info=`"mbta/dual"`，长度 HMACKeyLen），**不改 §2.3 split 布局**。默认关闭：注册进 KnownCaps（客户端可合法宣告），但 DefaultServerPolicy.SupportedCapabilities 不含——服务端以策略显式加入才协商启用。启用是连接级整体开关：双方由 selected_capabilities 对称驱动派生与 Seal/Open；任一侧判定不对称（mac 非空但未启用 / 启用但 mac 空 / 校验失败）= `envelope_open_failed`（fail-closed） |
 | `zstd_dict` | 服务端静态 zstd 字典下发：协商选中时服务端在 HELLO_ACK 之后立即发 DICT 帧（0x22，`ZstdDict{dict_id, dict}`），客户端激活后可逐帧选用 `COMPRESSION_ZSTD_DICT`（§8.4）。边界（r3 裁决，修订 §12.5 原案）：字典内容**不入 transcript**——HELLO_ACK 的 finished 已签发后无法追加入链；字典经传输层 AEAD（TLS/TLCP）通道保护，被篡改最坏导致解压失败（fail-closed），无安全降级。服务端未配置字典时 MUST NOT 选中该能力（即使 SupportedCapabilities 含它）；字典尺寸有界（≤ 1MB）；解压上限规则（§12）同样适用于字典模式 |
@@ -898,7 +934,7 @@ correlation 幂等。
 | 0-RTT/票据 | session ticket + resumption 派生 | 整体移除（演进项，§12.4） |
 | 密码协商 | 套件枚举在线协商 | profile（注册表，无协商） |
 | 压缩 | capability 逐算法协商 | 不协商：收端全算法支持（含 ZSTD_DICT 字典变体），发送端逐帧自选 |
-| 能力面 | 大 registry（投递/通道/帧/算法） | 精简注册表：datagram / control_commands（默认协商）+ dual_integrity / zstd_dict / profiles（默认关闭）；trace_context / cbor 已弃用（批次 2 删除旧模型） |
+| 能力面 | 大 registry（投递/通道/帧/算法） | 精简注册表：datagram / control_commands / dual_integrity / zstd_dict / profiles（后三项默认关闭）；trace_context / cbor 已弃用（批次 2 删除旧模型） |
 
 ## 附录 B：OTLP 承载（直通）
 

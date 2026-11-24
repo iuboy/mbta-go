@@ -216,6 +216,12 @@ type SessionKeys struct {
 	// 由协商驱动：握手双方都在 selected_capabilities 含 dual_integrity 时
 	// 调 DeriveDualMACKey 填充——仅单侧派生会使 Envelope mac 字段判定不对称。
 	DualMACKey []byte
+	// C2SCtrlMACKey / S2CCtrlMACKey 是控制平面认证密钥（P1-5 完整解，恒派生）：
+	// C→S / S→C 控制帧 trailer 的 HMAC 密钥（双向独立，方向混淆 = MAC 必然
+	// 不匹配）。MAC = HMAC(profileHash, key, frame_type‖payload‖seq) 截断
+	// ControlMACLen 字节，见 controlframe.go。
+	C2SCtrlMACKey []byte
+	S2CCtrlMACKey []byte
 }
 
 // Wipe 就地清零全部密钥材料（best-effort 纵深防御）。
@@ -229,6 +235,9 @@ func (k *SessionKeys) Wipe() {
 	if k == nil {
 		return
 	}
+	// 控制面 MAC 双密钥不在此清零：它们的独立副本由 protocol.ControlAuth
+	// 持有（收尾回执在 Wipe 之后仍须以同值密封），终结走 ControlAuth.Zero
+	// （Handle 收尾与 Wipe 同批调用）。
 	for _, b := range [][]byte{k.C2SKey, k.S2CKey, k.HandshakeKey, k.DualMACKey} {
 		for i := range b {
 			b[i] = 0
@@ -292,6 +301,12 @@ func DeriveSessionKeys(p corepb.Profile, zz, thHello, tokenProof []byte) (*Sessi
 	copy(keys.NoncePrefixC[:], okm[hsEnd:hsEnd+4])
 	copy(keys.NoncePrefixS[:], okm[hsEnd+4:hsEnd+8])
 	zeroize(pck, okm)
+	c2sCtrl, s2cCtrl, err := DeriveControlMACKeys(p, zz, thHello, tokenProof)
+	if err != nil {
+		return nil, err
+	}
+	keys.C2SCtrlMACKey = c2sCtrl
+	keys.S2CCtrlMACKey = s2cCtrl
 	return keys, nil
 }
 
@@ -310,6 +325,29 @@ func DeriveDualMACKey(p corepb.Profile, zz, thHello, tokenProof []byte) ([]byte,
 	}
 	zeroize(pck)
 	return dk, nil
+}
+
+// DeriveControlMACKeys 派生控制平面认证的 HMAC 双密钥（独立 Expand 段，
+// 不改 §2.3 split 布局——与 DeriveDualMACKey 同模式）。恒派生（无能力门）：
+// 控制帧 trailer 是 wire 契约的一部分，非协商特性。
+func DeriveControlMACKeys(p corepb.Profile, zz, thHello, tokenProof []byte) (c2s, s2c []byte, err error) {
+	h := ProfileHash(p)
+	pck, err := pskCK(p, zz, thHello, tokenProof)
+	if err != nil {
+		return nil, nil, err
+	}
+	c2s = make([]byte, HMACKeyLen(p))
+	s2c = make([]byte, HMACKeyLen(p))
+	if err := io_readFull(hkdf.Expand(h, pck, []byte("mbta/ctrl-c2s")), c2s); err != nil {
+		zeroize(c2s, s2c)
+		return nil, nil, WrapError(ErrCodeInternal, "hkdf ctrl-c2s expand", err)
+	}
+	if err := io_readFull(hkdf.Expand(h, pck, []byte("mbta/ctrl-s2c")), s2c); err != nil {
+		zeroize(c2s, s2c)
+		return nil, nil, WrapError(ErrCodeInternal, "hkdf ctrl-s2c expand", err)
+	}
+	zeroize(pck)
+	return c2s, s2c, nil
 }
 
 // DeriveSessionKeysWithCaps 是密钥日程的完整单点（双端共用）：

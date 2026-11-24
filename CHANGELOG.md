@@ -21,6 +21,29 @@ v0.1.0–v0.7.0 标签已从仓库（本地与 GitHub）移除，其变更条目
 
 ## [Unreleased]
 
+### 新特性（2026-11-24 第六批：控制平面认证——审查 P1-5 完整解）
+
+- **控制帧 MAC 尾接**（维护者四项裁决：方案 A / 拆连 / 命令默认关 / 一次全
+  控制帧）：握手完成后的全部已注册控制域帧附认证 trailer `{seq u64, mac 12B}`，
+  `mac = HMAC(profileHash, ctrl_mac_key, frame_type‖payload‖seq)[:12]`。双向
+  独立密钥（`mbta/ctrl-c2s` / `mbta/ctrl-s2c` 追加 Expand，不改 §2.3 split
+  布局，恒派生无能力门）；seq 双向独立严格递增（发送侧串行化保证 wire 顺序 =
+  seq 顺序），防重放。spec §1.2a/§2.3a 新增规范性小节。豁免面：HELLO（密钥
+  前提）、HELLO_ACK（finished 认证）、HELLO_NAK（拒绝语义）、未注册类型
+  （§1.2 跳过语义）。
+- **威胁面收窄**：TLS 终止点（不可信转发者）伪造 `RESULT(durable)`（提前释放
+  载荷）、注入 `COMMAND`（升级/重启/卸载）、伪造 `CREDIT`/`REDIRECT` 在
+  构造上不可行——完整性不再依赖传输层。
+
+### 破坏性变更（2026-11-24 第六批）
+
+- **wire 格式变更**：控制域已注册帧 payload 后附 20B 认证 trailer——新旧实现
+  不互通（两代不并存，属预期）。
+- **MAC 校验失败/seq 重放 = `control_auth_bad`（新错误码 43）拆连**
+  （fail-closed，不帧级丢弃）。
+- **`control_commands` 默认关闭**：从默认协商表移除；命令部署经 facade
+  `WithCommandRegistry` 显式启用注册面时注入协商资格。
+
 ### 新特性（2026-11-24 第五批：QUIC binding 重构为双加密学分支——mbta/1 + mbta/2）
 
 - **三个加密学版本分支并存**（维护者终版裁决，plan-quic-upgrade.md §7.4；非

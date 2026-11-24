@@ -33,6 +33,18 @@ func (c *CoreClient) ReadControlLoop(ctx context.Context) {
 			}
 			return
 		}
+		// 控制面认证（P1-5）：密钥就绪后，S→C 控制帧（除 HELLO_ACK——其由
+		// finished MAC 认证）一律验 trailer；失败 = control_auth_bad 拆连。
+		if a := c.ctrlAuth.Load(); a != nil && a.enabled() &&
+			f.Header.Type != core.TypeHelloAck && core.IsRegisteredControlType(f.Header.Type) {
+			payload, uerr := a.Unwrap(f.Header.Type, f.Payload)
+			if uerr != nil {
+				slog.Warn("control frame auth failed; tearing down", "type", f.Header.Type, "len", len(f.Payload), "error", uerr)
+				c.fatalTeardown("control auth")
+				return
+			}
+			f.Payload = payload
+		}
 		switch f.Header.Type {
 		case core.TypeResult:
 			c.handleResult(f.Payload)
@@ -254,7 +266,7 @@ func (c *CoreClient) handlePing(ctx context.Context, payload []byte) {
 		slog.Debug("encode pong failed", "error", err)
 		return
 	}
-	if err := c.transport().WriteFrame(ctx, core.TypePong, p); err != nil {
+	if err := c.sendControl(ctx, c.transport(), core.TypePong, p); err != nil {
 		slog.Debug("write pong failed", "error", err)
 	}
 }
@@ -276,7 +288,7 @@ func (c *CoreClient) HeartbeatLoop(ctx context.Context) {
 				continue
 			}
 			wctx, cancel := context.WithTimeout(ctx, 5*time.Second)
-			if err := c.transport().WriteFrame(wctx, core.TypePing, p); err != nil {
+			if err := c.sendControl(wctx, c.transport(), core.TypePing, p); err != nil {
 				cancel()
 				slog.Debug("heartbeat write failed; exiting", "error", err)
 				return
@@ -493,7 +505,7 @@ func (c *CoreClient) sendCommandAck(commandId string, code corepb.CommandAckCode
 	// 与 handlePing 同路径：CoreClient 内部直写 transport（controlMu 串行
 	// 由 v1 包装层对外的 WriteFrame 负责，core 内部各帧由 control stream
 	// 单读单写模型天然串行）。
-	if err := c.transport().WriteFrame(ctx, core.TypeCommandAck, p); err != nil {
+	if err := c.sendControl(ctx, c.transport(), core.TypeCommandAck, p); err != nil {
 		slog.Warn("write command ack failed", "error", err)
 	}
 }

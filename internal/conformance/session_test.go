@@ -56,7 +56,7 @@ func TestSession_LifecycleEventsDelivered(t *testing.T) {
 
 	// 发一批：AEAD 解密成功即证明密钥持有 → CONNECTED。
 	env.sendBatch(t, 1, "key-confirmation", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, env, 1, 5*time.Second)
 
 	// CONNECTED：密钥确认后投递。
 	var connected core.SessionEvent

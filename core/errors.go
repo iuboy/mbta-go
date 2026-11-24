@@ -32,6 +32,10 @@ const (
 	CodeInternal       uint32 = 40 // 服务端 reaper 合成 released 时使用
 	CodeUnavailable    uint32 = 41 // 服务端不可用
 	CodeProtocolError  uint32 = 42 // 通用协议违规（未知 flags/类型错域等）
+	// CodeControlAuthBad 是控制帧 MAC 校验失败/序号重放（P1-5 控制面认证，
+	// spec §2.3 追加段 + §1 trailer）：校验失败即拆连（fail-closed，维护者
+	// 裁决——控制面完整性破坏即会话不可信）。
+	CodeControlAuthBad uint32 = 43
 )
 
 // ErrCode 是标准错误的错误码（Num=注册表数字；Name 仅供日志，不上 wire）。
@@ -63,6 +67,7 @@ var (
 	ErrCodeInternal           = ErrCode{CodeInternal, "internal"}
 	ErrCodeUnavailable        = ErrCode{CodeUnavailable, "unavailable"}
 	ErrCodeProtocolError      = ErrCode{CodeProtocolError, "protocol_error"}
+	ErrCodeControlAuthBad     = ErrCode{CodeControlAuthBad, "control_auth_bad"}
 	// ErrCodeUnknown 是未注册/非标准错误的哨兵（Num 与注册表值域隔离）。
 	ErrCodeUnknown = ErrCode{^uint32(0), "unknown"}
 )

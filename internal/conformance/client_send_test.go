@@ -15,6 +15,7 @@ import (
 	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -33,6 +34,11 @@ import (
 type clientPipeTransport struct {
 	tr       *FakeTransport
 	datagram bool // SupportsDatagram 开关（false 模拟 TCP 系 binding）
+
+	// sealToClient 为测试注入的 S→C 控制帧提供密封原语（P1-5：客户端
+	// ReadControlLoop 对已注册控制帧验 trailer）。由 startClientEnvCfg 以
+	// handler 诊断面装配；nil = pre-handshake 注入（裸帧）。
+	sealToClient func(typ uint8, payload []byte) core.Frame
 
 	mu       sync.Mutex
 	dataOut  [][]byte // 客户端写出的 data 帧 payload（按序）
@@ -104,6 +110,15 @@ func (p *clientPipeTransport) send(ctx context.Context, typ uint8, payload []byt
 	}
 }
 
+// SealToClient 密封一个测试注入的 S→C 控制帧（模拟服务端发送——与客户端
+// ReadControlLoop 的 trailer 验证配套；pre-handshake 降级裸帧）。
+func (p *clientPipeTransport) SealToClient(typ uint8, payload []byte) core.Frame {
+	if p.sealToClient == nil {
+		return MakeFrame(typ, payload)
+	}
+	return p.sealToClient(typ, payload)
+}
+
 func (p *clientPipeTransport) dataFrames() [][]byte {
 	p.mu.Lock()
 	defer p.mu.Unlock()
@@ -138,6 +153,15 @@ func startClientEnvCfg(t *testing.T, cfg envConfig, datagram bool) (*protocol.Co
 		drain = cfg.clientDrainTimeout
 	}
 	pipe := newClientPipe(env.tr, datagram)
+	var ctrlSeq atomic.Uint64
+	pipe.sealToClient = func(typ uint8, payload []byte) core.Frame {
+		if k := env.handler.SessionKeys(); k == nil {
+			return MakeFrame(typ, payload) // pre-handshake 注入：裸帧
+		}
+		seq := ctrlSeq.Add(1)
+		return MakeFrame(typ, core.SealControlFrame(env.cfg.profile,
+			env.handler.SessionKeys().S2CCtrlMACKey, typ, payload, seq))
+	}
 	cc := protocol.NewCoreClient(pipe, protocol.CoreClientConfig{
 		AgentID:      env.cfg.agentID,
 		Token:        env.cfg.token,

@@ -58,7 +58,7 @@ func startDictEnv(t *testing.T) (*testEnv, *core.ZstdDict, *sinkCapture, *core.Z
 	})
 
 	// HELLO_ACK 之后立即到达的 DICT 帧。
-	f := ReadFrame(t, env.tr.Sent)
+	f := ReadFrame(t, env)
 	if f.Header.Type != core.TypeDict {
 		t.Fatalf("expected DICT frame after HELLO_ACK, got type 0x%02x", f.Header.Type)
 	}
@@ -121,7 +121,7 @@ func TestZstdDict_FullChainSealWithDictOpenWithDict(t *testing.T) {
 	}
 
 	env.tr.DataIn <- MakeFrame(core.TypeBatch, sealed)
-	r := AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	r := AwaitResult(t, env, 1, 5*time.Second)
 	if r.GetLevel() != corepb.ResultLevel_RESULT_LEVEL_ACCEPTED || r.GetCode() != core.CodeOK {
 		t.Fatalf("result = %v/%d, want accepted/ok", r.GetLevel(), r.GetCode())
 	}

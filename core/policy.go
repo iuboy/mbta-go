@@ -111,8 +111,10 @@ func (p ServerPolicy) IsZero() bool {
 // 兼容面），dual_integrity、zstd_dict、profiles 默认不在其中（显式启用）。
 func DefaultServerPolicy(p corepb.Profile) ServerPolicy {
 	return ServerPolicy{
-		Profile:               p,
-		SupportedCapabilities: []string{CapDatagram, CapControlCommands},
+		Profile: p,
+		// control_commands 不在默认协商表（P1-5 完整解裁决）：命令是放大面
+		// （升级/重启/卸载），部署经 WithCommandRegistry 显式启用注册面时注入。
+		SupportedCapabilities: []string{CapDatagram},
 		AckMode:               corepb.AckMode_ACK_MODE_ACCEPTED_ONLY,
 		InitialCreditBatches:  DefaultInitialCreditBatches,
 		InitialCreditBytes:    DefaultInitialCreditBytes,

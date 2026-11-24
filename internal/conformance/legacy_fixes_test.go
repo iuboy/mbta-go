@@ -83,7 +83,7 @@ func TestCredit_TimerFlushLowRecovery(t *testing.T) {
 
 	// 单个 batch：accepted（accepted_only 即终态）→ 回收 1 批。
 	env.sendBatch(t, 1, "single", "")
-	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+	AwaitResult(t, env, 1, 5*time.Second)
 
 	// 定时器（100ms）兜底发放——2s 窗口内必达。
 	deadline := time.Now().Add(2 * time.Second)

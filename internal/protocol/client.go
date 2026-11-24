@@ -48,13 +48,14 @@ type CoreClient struct {
 	expiry    atomic.Int64 // HELLO_ACK.expiry_unix（SendBatch 前置检查）
 	closed    atomic.Bool
 
-	seq     *core.SeqGenerator
-	ledger  atomic.Pointer[core.CreditLedger]
-	keys    atomic.Pointer[core.SessionKeys]
-	negCaps atomic.Value                       // []string
-	limits  atomic.Value                       // *corepb.Limits
-	ackMode atomic.Value                       // corepb.AckMode（drain 终态判定：durable 模式下 accepted 为中间态）
-	zdict   atomic.Pointer[core.ZstdDictCodec] // zstd_dict：连接持有的字典 codec（DICT 帧后非 nil）
+	seq      *core.SeqGenerator
+	ledger   atomic.Pointer[core.CreditLedger]
+	keys     atomic.Pointer[core.SessionKeys]
+	ctrlAuth atomic.Pointer[ControlAuth]        // 控制面认证（HelloAck 密钥派生后置位）
+	negCaps  atomic.Value                       // []string
+	limits   atomic.Value                       // *corepb.Limits
+	ackMode  atomic.Value                       // corepb.AckMode（drain 终态判定：durable 模式下 accepted 为中间态）
+	zdict    atomic.Pointer[core.ZstdDictCodec] // zstd_dict：连接持有的字典 codec（DICT 帧后非 nil）
 
 	resultHandler    atomic.Pointer[func(seq uint64, level string, code uint32, correlation string)]
 	redirectHandler  atomic.Pointer[func(ctx context.Context, payload []byte)]
@@ -212,6 +213,7 @@ func (c *CoreClient) Handshake(ctx context.Context) error {
 			return core.NewError(core.ErrCodeAuthFailed, "server finished MAC mismatch")
 		}
 		c.keys.Store(keys)
+		c.ctrlAuth.Store(NewControlAuth(c.cfg.Profile, keys.C2SCtrlMACKey, keys.S2CCtrlMACKey))
 		c.sessionID.Store(ack.GetSessionId())
 		c.negCaps.Store(ack.GetSelectedCapabilities())
 		c.limits.Store(ack.GetLimits())
@@ -287,6 +289,17 @@ func (c *CoreClient) pickCompression(batchWireLen int) corepb.Compression {
 
 // sendPrecheck 是两条发送路径共用的前置检查（sendMu 临界区内调用）：
 // Ready 状态与会话过期。
+// sendControl 密封并发送一个 C→S 控制帧（控制面认证收口，P1-5）。密钥未就绪
+// （pre-handshake abort）时退化为裸发。豁免面：HELLO（恒裸发，不走本方法）。
+func (c *CoreClient) sendControl(ctx context.Context, tr ClientTransport, typ uint8, payload []byte) error {
+	if a := c.ctrlAuth.Load(); a != nil && a.enabled() {
+		return a.Send(ctx, func(ctx context.Context, typ uint8, payload []byte) error {
+			return tr.WriteFrame(ctx, typ, payload)
+		}, typ, payload)
+	}
+	return tr.WriteFrame(ctx, typ, payload)
+}
+
 func (c *CoreClient) sendPrecheck() error {
 	if c.sm.State() != core.StateReady {
 		return core.NewError(core.ErrCodeSession, "not ready")
@@ -571,7 +584,7 @@ func (c *CoreClient) close() {
 	if payload, err := core.Encode(closeMsg); err == nil {
 		ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 		if tr := c.transport(); tr != nil {
-			if err := tr.WriteFrame(ctx, core.TypeClose, payload); err != nil {
+			if err := c.sendControl(ctx, tr, core.TypeClose, payload); err != nil {
 				slog.Debug("write close frame", "error", err)
 			}
 		}
