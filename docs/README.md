@@ -8,7 +8,7 @@
 |------|------|
 | [mbta-core-spec.md](./mbta-core-spec.md) | **核心协议规范 r3**。所有 binding 的共同核心：帧格式（2B 头 + varint、type 通道域）、密钥日程（ECDH/transcript/HKDF，密钥派生不上线）、1-RTT 握手与 4+3 状态机、Envelope（compress-then-encrypt + AD）、credit 流控（模型 B）、集合制去重、RESULT 四级与错误码注册表、协商、传输绑定要求、Sink 契约、安全考虑、演进机制。binding 文档与本规范冲突时以本规范为准。 |
 | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | TCP binding 规范（`mbta-tls/1` = TCP+TLS1.3、`mbta-ntls/1` = TCP+TLCP）：type 高位单连接 demux、PING/PONG 保活、pre-auth 策略、证书生成与运维。 |
-| mbta-quic-binding.md（待编写） | `mbta/1`（QUIC+TLS1.3，实现已就绪于 `v1/`）；`mbta/2`（QUIC+RFC8998）计划中。 |
+| mbta-quic-binding.md（待编写） | `mbta/2`（QUIC+RFC8998）——已裁决为 QUIC 唯一 ALPN（`mbta/1` 除名，见 plan-quic-upgrade.md §7.3；实施前现状 `v1/` 仍跑 `mbta/1`）。 |
 
 > r3 为原地破坏性重构：线上格式全部重写，ALPN 标识不变（core §0.1）。旧的帧格式图、调用图等 diagrams 已随旧协议一并移除（反映的是 r3 之前的历史版本）；现行规范的字节图 / 时序图 / 状态机均内嵌于 core spec 各节。
 
@@ -35,8 +35,8 @@
 
 | ALPN | 传输 | 密码 | 文档 | 状态 |
 |------|------|------|------|------|
-| `mbta/1` | QUIC | TLS 1.3 | （quic-binding 待编写） | ✅ 实现（`v1/`） |
-| `mbta/2` | QUIC | RFC 8998 | （quic-binding 待编写） | 🔲 计划中（裁决：单栈化并入 QUIC binding，fork 独立模块化为硬前提，见 plan-quic-upgrade.md §7.2） |
+| `mbta/1` | QUIC | TLS 1.3 | （quic-binding 待编写） | ⚠️ 已裁决除名（§7.3）——实施前 `v1/` 现状仍为 mbta/1 |
+| `mbta/2` | QUIC | RFC 8998 | （quic-binding 待编写） | 🔲 已裁决为 QUIC 唯一 ALPN（§7.3，阻塞项 = fork 独立模块化） |
 | `mbta-tls/1` | TCP | TLS 1.3 | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`，`Mode: ModeTLS13`） |
 | `mbta-ntls/1` | TCP | TLCP | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`） |
 | `mbta-wt/1` | WebTransport | TLS 1.3 | — | 🔲 预留（r3 未定义） |

@@ -267,15 +267,49 @@ pollux-go 的维护纪律变更，应经其维护者确认。
 唯一阻塞项，经其维护者确认）→ mbta-go 单栈切换 + mbta/2 + 包改名一批完成
 （1-2 天）。无 v2 包、无双栈文档、无纯度断言。
 
-- [ ] `go.mod` diff 只有 quic-go 一行；`go mod tidy` 无其他改动
+### 7.3 裁决修订（2026-11-24，替代 §7.2 的形态部分）：mbta/1 除名，QUIC 原地迁移恒 mbta/2
+
+§7.2 仍留双族 knob（TLS13 | RFC8998）、mbta/1 + mbta/2 双监听并存、两族集成
+矩阵——本质仍是「新旧传输共存」。破坏性默认下旧族没有存在义务，一并删除：
+
+1. **ALPN `mbta/1` 除名**：QUIC binding 恒 ALPN `mbta/2`（RFC 8998）。spec §0.1/
+   §9 ALPN 面、binding 文档、alpn 测试同步修订（`mbta/2` 本就是为此预留的名）。
+2. **传输密码恒 RFC 8998**：SM2 证书 + SM4-GCM/SM3 握手（fork GM config 路径）。
+   v1 的 TLS 1.3 传输路径（标准证书凭据、x509 验证、crypto/tls QUIC 配置）删除。
+   无 knob、无双监听、无族协商面。
+3. **包名/选项**（§7.2 结论保留）：`v1/` → `quic/`；`WithV1(cfg)` → `WithQUIC(cfg)`
+   （单配置——双族并存的需求随 mbta/1 除名消失）；凭据类型换 GM 面（SM2 证书 +
+   smx509 验证）。
+4. **默认 profile 映射废止**：facade 不再按 binding 推断默认 profile（现
+   v1=intl / ntls=gm），profile MUST 显式配置——传输恒国密后「按 binding 猜
+   profile」失去依据，猜错即静默双轨。
+5. **profile 注册表不动**：intl/gm 双 profile 保留（app 层正交，§9.5；非国密法域
+   用户走 ntls 的 `mbta-tls/1` TLS 1.3 模式）。传输矩阵收敛为：QUIC=`mbta/2`
+   （GM）、TCP=`mbta-tls/1`（TLS 1.3）/ `mbta-ntls/1`（TLCP）——每 binding 单族、
+   零 knob。
+6. **证书工具**：`make gen-certs` 增 SM2 测试证书（现有 ECDSA/RSA 供 ntls TLS1.3
+   模式）；集成三件套（握手/优雅关闭/pre-auth）转 GM 传输。
+7. **conformance 不动**（FakeTransport 传输无关）；`internal/protocol`/`core` 零
+   改动——mbta/1→mbta/2 的差异全在传输层，协议本体共享。
+
+**相比 §7.2 删除的兼容结构**：TLS13|RF C8998 knob、双监听并存、WithQUIC 可变参
+多监听、两族矩阵、按 binding 推断默认 profile。
+
+**时序**：pollux-go fork 独立 repo + 改名 + 打 tag（唯一外部阻塞）→ mbta-go 一批
+完成：依赖切换（upstream require 删除）+ 包改名 + 传输面重写 + 证书工具 + 测试
+矩阵 + spec/README/binding 文档 + CHANGELOG 破坏性条目（mbta/1 除名、凭据类型
+更换、默认 profile 映射废止、QUIC 依赖供应链变更）。
+
+## 8. 验收清单（按 §7.3 形态）
+
+- [ ] go.mod 无 `github.com/quic-go/quic-go` require；`github.com/iuboy/quic-go` 解析 fork tag
 - [ ] `GOWORK=off go build ./... && GOWORK=off go vet ./... && GOWORK=off go mod verify`
 - [ ] `GOWORK=off go test -race -count=1 ./...`
-- [ ] `GOWORK=off go test -race -count=1 -tags=integration ./test/ ./v1/ ./ntls/`（CI integration job 同款）
+- [ ] `GOWORK=off go test -race -count=1 -tags=integration ./test/ ./quic/ ./ntls/`
 - [ ] `make lint`
-- [ ] `GOWORK=off go list -m github.com/quic-go/quic-go` 输出 `v0.65.0`，不带 `=>` 目录替换
-- [ ] 在步骤 2 的 go.work 形态下再跑一遍 `v1` 与 `ntls` 集成测试
-- [ ] CONTRIBUTING.md 的开发环境一节已更新
-- [ ] CHANGELOG 已记录
+- [ ] `go list -m github.com/quic-go/quic-go` 无结果（upstream 出依赖图）
+- [ ] ALPN 断言：QUIC 握手恒协商 `mbta/2`（integration 覆盖）
+- [ ] spec §0.1/§9 + README + binding 文档 + CHANGELOG 破坏性条目已记录
 
 除第 7、8 项外，其余均已在仓库外副本上通过（步骤 1 的试跑）。
 
@@ -285,7 +319,8 @@ pollux-go 的维护纪律变更，应经其维护者确认。
 
 ## 10. 未决事项
 
-1. ~~`mbta/2` 选 A / B / C（第 7 节）~~ **已裁决并修订（§7.2，2026-11-24）**：
-   单栈化（替代 §7.1 的 A′），阻塞项 = pollux-go 侧 fork 独立模块化发布。
+1. ~~`mbta/2` 选 A / B / C（第 7 节）~~ **已裁决并两轮修订（§7.3，2026-11-24）**：
+   单栈化 + mbta/1 除名、QUIC 原地迁移恒 mbta/2（替代 §7.1 A′ / §7.2 双族形态），
+   阻塞项 = pollux-go 侧 fork 独立模块化发布。
 2. E2E 基准的修复归属：随本升级一起做，还是归入 P1-2（credit）的修复。
 3. 是否要一个开发期检查（如 `make deps-check` 列出工作区内的目录替换），防止以后再出现本地与 CI 的栈偏差。
