@@ -1,4 +1,4 @@
-package v1
+package quic
 
 import (
 	"context"
@@ -11,13 +11,12 @@ import (
 	"github.com/iuboy/mbta-go/internal/protocol"
 )
 
-// ServerConfig 是 v1 服务端配置。
+// ServerConfig 是 QUIC binding（mbta/2）服务端配置。
 //
-// Policy 零值时 NewServer 回填 core.DefaultServerPolicy(PROFILE_INTL)——v1 binding
-// 即国际密码组合（X25519+AES-GCM），默认策略与 binding 语义一致；显式配置则原样
-// 经 binding.ResolveHandlerConfig 校验（不回填，避免半配置静默取默认）。
+// Policy MUST 显式配置且 Profile 非零——本包不按 binding 推断默认
+// （plan-quic-upgrade.md §7-4），零值在 NewServer 构造期报错。
 type ServerConfig struct {
-	Transport QUICServerConfig
+	Transport TransportServerConfig
 	Auth      core.TokenValidator // token 认证（必填，ResolveToken+Validate）
 	Policy    core.ServerPolicy   // 服务端策略（零值 = DefaultServerPolicy(intl)）
 	ServerID  string              // 服务端标识；空则 ResolveHandlerConfig 生成 ULID
@@ -68,9 +67,11 @@ func NewServer(cfg ServerConfig) (*Server, error) {
 	if err := core.ValidateListenAddr(cfg.Transport.Address); err != nil {
 		return nil, core.WrapError(core.ErrCodeConfig, "Transport.Address", err)
 	}
-	// 零值策略回退默认（intl）：便捷面不强制调用方手写 policy；binding 只校验不回填。
+	// profile MUST 显式（facade 经 WithProfile 传入；直连本包的调用方自填）。
+	// 破坏性收口：不再回填默认——按 binding 猜 profile 在传输恒国密后失去依据。
 	if cfg.Policy.IsZero() {
-		cfg.Policy = core.DefaultServerPolicy(corepb.Profile_PROFILE_INTL)
+		return nil, core.NewError(core.ErrCodeConfig,
+			"Policy is required: set Policy.Profile explicitly (no binding-based default)")
 	}
 	hcfg := binding.HandlerConfig{
 		Auth: cfg.Auth, Policy: cfg.Policy, Metrics: cfg.Metrics,

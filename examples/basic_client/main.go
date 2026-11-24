@@ -13,7 +13,8 @@ import (
 	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 
 	mbtago "github.com/iuboy/mbta-go"
-	v1 "github.com/iuboy/mbta-go/v1"
+	corepb "github.com/iuboy/mbta-go/corepb"
+	"github.com/iuboy/mbta-go/quic"
 )
 
 func main() {
@@ -23,15 +24,14 @@ func main() {
 	client, err := mbtago.NewClient(
 		mbtago.WithServer("localhost:7400"),
 		mbtago.WithAgent("example-agent", "my-secret-token"),
-		// 生产路径：加载服务端 CA 做证书校验（ServerName 与证书 SAN 匹配）。
-		// 证书用仓库脚本生成后引用（路径相对本示例目录，与 server 示例一致）：
-		//   bash ../../test/data/certificates/gen_certs.sh
-		// InsecureSkipVerify 仅限本地临时调试，绝不可用于生产——本示例用的是
-		// CA 校验路径。
-		mbtago.WithV1Credentials(v1.ClientCredentials{
-			CAFile:     "../../test/data/certificates/ca.crt",
+		// QUIC binding（mbta/2）走 RFC 8998 国密传输：证书为 SM2（make gen-certs
+		// 生成，路径相对本示例目录，与 server 示例一致）。应用层 profile 同样
+		// MUST 显式（facade 不再按 binding 推断默认）。
+		mbtago.WithQUICCredentials(quic.ClientCredentials{
+			CAFile:     "../../test/data/ntls/sm2_ca.pem",
 			ServerName: "localhost",
 		}),
+		mbtago.WithClientProfile(corepb.Profile_PROFILE_GM),
 	)
 	if err != nil {
 		log.Fatalf("create client: %v", err)

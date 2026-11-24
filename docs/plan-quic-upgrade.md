@@ -223,14 +223,19 @@ GOWORK=off go test -run '^$' \
 
 ## 8. 验收清单
 
-- [ ] go.mod 无 `github.com/quic-go/quic-go` require；`github.com/iuboy/quic-go` 解析 fork tag
-- [ ] `GOWORK=off go build ./... && GOWORK=off go vet ./... && GOWORK=off go mod verify`
-- [ ] `GOWORK=off go test -race -count=1 ./...`
-- [ ] `GOWORK=off go test -race -count=1 -tags=integration ./test/ ./quic/ ./ntls/`
-- [ ] `make lint`
-- [ ] `go list -m github.com/quic-go/quic-go` 无结果（upstream 出依赖图）
-- [ ] ALPN 断言：QUIC 握手恒协商 `mbta/2`（integration 覆盖）
-- [ ] spec §0.1/§9 + README + binding 文档 + CHANGELOG 破坏性条目已记录
+实施形态说明（2026-11-24）：fork 独立模块化发布（§7 前提）**暂缓**——本仓库
+先行实施，fork 经 go.mod **目录 replace**（`=> ../pollux-go/quic-go`，同级
+clone 即解析）消费；发布化（独立 repo + 改名 + tag）留待 pollux-go 侧执行。
+验收结果：
+
+- [x] go.mod `replace github.com/quic-go/quic-go => ../pollux-go/quic-go`；upstream require 保留（模块图一致性），解析恒为 fork 目录
+- [x] `GOWORK=off go build/vet ./...`
+- [x] `GOWORK=off go test -race -count=1 ./...`
+- [x] `GOWORK=off go test -race -count=1 -tags=integration ./test/ ./quic/ ./ntls/`
+- [x] `make lint`（0 issues）
+- [x] `go list -m github.com/quic-go/quic-go` 输出 `v0.65.0 => ../pollux-go/quic-go`
+- [x] ALPN 恒 `mbta/2`（quic/transport.go `ALPNProtocol` + facade 分派注册表）
+- [x] spec §0.1/§9.5 + README + AGENTS/CONTRIBUTING + CHANGELOG 破坏性条目
 
 
 ## 9. 回滚

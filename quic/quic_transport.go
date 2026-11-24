@@ -1,4 +1,4 @@
-package v1
+package quic
 
 import (
 	"context"
@@ -14,7 +14,7 @@ import (
 	"github.com/quic-go/quic-go"
 )
 
-// quicTransport 把 v1.Conn（QUIC）适配为 protocol.Transport（server 端）。
+// quicTransport 把 Conn（QUIC）适配为 protocol.Transport（server 端）。
 //
 // 模型（core spec §10 / MultiplexQuicMultiStream）：
 //   - 第一个 AcceptStream = control stream（构造时 accept）；

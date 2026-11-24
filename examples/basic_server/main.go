@@ -13,7 +13,8 @@ import (
 
 	mbtago "github.com/iuboy/mbta-go"
 	"github.com/iuboy/mbta-go/core"
-	v1 "github.com/iuboy/mbta-go/v1"
+	corepb "github.com/iuboy/mbta-go/corepb"
+	"github.com/iuboy/mbta-go/quic"
 )
 
 // demoHandler 打印收到的 OTLP 日志到控制台（core.BatchHandler 注册式投递面）。
@@ -46,13 +47,16 @@ func main() {
 		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{
 			"my-secret-token": "example-agent",
 		})),
-		mbtago.WithV1(v1.QUICServerConfig{
+		// QUIC binding（mbta/2）：RFC 8998 国密传输，SM2 证书（make gen-certs 生成）。
+		mbtago.WithQUIC(quic.TransportServerConfig{
 			Address: "0.0.0.0:7400",
-			Credentials: &v1.ServerCredentials{
-				CertFile: "../../test/data/certificates/server.crt",
-				KeyFile:  "../../test/data/certificates/server.key",
+			Credentials: &quic.ServerCredentials{
+				CertFile: "../../test/data/ntls/sm2_sign_cert.pem",
+				KeyFile:  "../../test/data/ntls/sm2_sign_key.pem",
 			},
 		}),
+		// 应用层 profile MUST 显式（facade 不再按 binding 推断默认）。
+		mbtago.WithProfile(corepb.Profile_PROFILE_GM),
 	)
 	if err != nil {
 		log.Fatalf("create server: %v", err)

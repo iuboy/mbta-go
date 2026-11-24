@@ -15,7 +15,9 @@ MBTA 是 Agent → Server 的单向遥测信号传输协议，数据模型对齐
 
 r3 是**直接在 v1 代码库上的原地破坏性重构**，不引入新的线上版本号：
 
-- ALPN **保持不变**：`mbta/1`（QUIC+TLS1.3）、`mbta-ntls/1`（TCP+TLCP）、`mbta-tls/1`（TCP+TLS1.3）。
+- ALPN 治理：r2→r3 曾保持不变（`mbta/1`/`mbta-ntls/1`/`mbta-tls/1`）；
+  **2026-11-24 起 `mbta/1` 除名**，QUIC binding 原地迁移恒 `mbta/2`
+  （QUIC+RFC 8998 国密，docs/plan-quic-upgrade.md §7）。TCP 系两 ALPN 不变。
 - 帧内**没有**任何版本域（无 magic、无 version 字节）。版本是连接属性，唯一来源是 ALPN + 握手 transcript 绑定（§3）。
 - 无生产部署，故无兼容负担；v1(r2) 的线上格式与本文档不兼容（差异摘要见附录 A）。设计过程与审查裁决记录见 [v2-design.md](./v2-design.md)（r3 设计与审查记录）。
 
@@ -703,15 +705,23 @@ Multiplexing / Close / RemoteAddr
 - **pre-auth 限速**：proof 验证前的 CPU 放大面（ECDH+HKDF+候选反查）SHOULD 按连接限速。
 - **认证后切换**：握手完成后 binding 把读超时切换到认证后空闲超时（默认 5 分钟，TCP 由 PING 维持）。
 - **数据面延迟启动**：服务端 MUST 在握手完成前不启动数据面处理路径（未握手到达的 data 帧不进入处理；缓冲必须有界）。
-- 传输层 MUST 强制 TLS 1.3 / TLCP；证书校验 MUST NOT 关闭（§11.1）。
+- 传输层 MUST 强制 TLS 1.3 / TLCP / RFC 8998（QUIC binding 恒 RFC 8998 国密，
+  见 §9.5）；证书校验 MUST NOT 关闭（§11.1）。
 
 ### 9.4 binding 文档要求
 
 每个 binding 文档 MUST 定义：ALPN 与密码轴；握手映射（TLS/TLCP 完成后才开始 HELLO）；control/data 到传输多路复用单元的映射；不可靠通道有无及降级行为；拆包/粘包/短读/半开防护（字节流类）；写侧串行化；保活方式；pre-auth 策略取值；与 core 的差异边界（无偏离须显式声明）。binding 文档与 core 冲突时以 core 为准。
 
-### 9.5 与 RFC 8998 的正交性
+### 9.5 QUIC binding 与 RFC 8998
 
-gm profile 跑 QUIC + TLS 1.3（RFC 8998 国密套件）时，应用层仍按 profile 密码执行——传输层与应用层密码正交，互不约束。
+QUIC binding（`mbta/2`）的传输层**恒** RFC 8998 国密套件（SM2 证书 +
+SM4-GCM/SM3 握手；mbta/1 = TLS 1.3 传输已除名，docs/plan-quic-upgrade.md §7）。
+应用层仍按 HELLO.profile 的密码组合执行——传输层与应用层密码正交（§2.1），
+互不约束；profile 由部署显式选择，binding 不施加默认。TLS 层会话票据（PSK 恢复）
+与 0-RTT 恒关闭（§12.4）。
+
+binding 专项约束：传输层证书 MUST 为 SM2 证书（非 SM2 公钥构造期拒绝）；传输层
+不支持 mTLS（客户端证书）——客户端认证由 MBTA 应用层 token_proof 承担（§3.2）。
 
 ---
 

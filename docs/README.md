@@ -52,7 +52,7 @@
 | `internal/protocol` | CoreHandler/CoreClient（握手、RESULT/CREDIT、sink 队列、reaper、去重准入） |
 | `internal/conformance` | 传输无关 conformance（帧/密钥日程/握手/credit/去重/envelope/sink/close） |
 | `internal/binding` | v1 + ntls 共享外壳（accept 循环、handler 配置、客户端握手编排） |
-| `v1` | QUIC binding（`mbta/1`） |
+| `quic` | QUIC binding（`mbta/2`，RFC 8998 国密传输；`mbta/1` 除名后原地迁移） |
 | `ntls` | TCP binding（`mbta-ntls/1` TLCP、`mbta-tls/1` TLS1.3） |
 
 ### 已知实现差距（相对设计记录，见 core spec 对照）

@@ -18,9 +18,7 @@ package mbta_test
 import (
 	"context"
 	"crypto/hmac"
-	"crypto/tls"
 	"fmt"
-	"net"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -35,7 +33,7 @@ import (
 
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
-	v1 "github.com/iuboy/mbta-go/v1"
+	mbtaquic "github.com/iuboy/mbta-go/quic"
 	"github.com/quic-go/quic-go"
 )
 
@@ -96,8 +94,7 @@ func startBenchServer(tb testing.TB) (string, *batchRecorder) {
 // rawClient 是自包含的 r3/QUIC 测试客户端：真实 QUIC 连接 + core 原语握手，
 // 不经 protocol.CoreClient（client 栈成本由 facade 基准单独覆盖）。
 type rawClient struct {
-	conn      *v1.Conn
-	udp       *net.UDPConn // 自持底层 socket（见 dialRawQUIC 注释）
+	conn      *mbtaquic.Conn
 	ctrl      *quic.Stream
 	data      *quic.Stream
 	keys      *core.SessionKeys
@@ -108,39 +105,19 @@ type rawClient struct {
 	results   atomic.Int64 // 收到的 RESULT 帧数（drain goroutine 计数）
 }
 
-// dialRawQUIC 建立到 addr 的 QUIC 连接（ALPN mbta/1，跳过证书校验）。
-//
-// 不用 v1.Dial：它自建 UDP socket 后不保留引用，而 quic-go 的 Conn.CloseWithError
-// 不关闭调用方提供的 PacketConn（single-use Transport，createdConn=false）——
-// 每次 v1.Dial 泄漏一个 UDP socket + 接收 goroutine。高频建连的握手基准实测
-// 数百次后出现 dial 超时（no recent network activity）。基准侧自持并回收 socket
-// 绕开该泄漏（v1.Dial 泄漏作为异常发现记录在报告，不在测试内修复）。
+// dialRawQUIC 建立到 addr 的 GM QUIC 连接（ALPN mbta/2，跳过证书校验）。
+// 复用 binding 的 Dial：其 Conn 自持本地 UDP socket 并在 Close 时回收
+// （single-use Transport 不关调用方 PacketConn——泄漏史见 mbtaquic.Conn 注释）。
 func dialRawQUIC(ctx context.Context, addr, agentID, token string) (*rawClient, error) {
-	udpAddr, err := net.ResolveUDPAddr("udp", addr)
-	if err != nil {
-		return nil, err
-	}
-	udpConn, err := net.ListenUDP("udp", nil)
-	if err != nil {
-		return nil, err
-	}
-	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		NextProtos:         []string{v1.ALPNProtocol},
-		InsecureSkipVerify: true, //nolint:gosec // 测试环境跳过证书校验（与 v1.Dial 同配置）
-		ClientSessionCache: tls.NewLRUClientSessionCache(8),
-	}
-	qc, err := quic.Dial(ctx, udpConn, udpAddr, tlsCfg, &quic.Config{
-		MaxIdleTimeout:  60 * time.Second, // v1 默认 idle timeout
-		EnableDatagrams: true,
+	conn, err := mbtaquic.Dial(ctx, mbtaquic.TransportClientConfig{
+		Server:      addr,
+		Credentials: &mbtaquic.ClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试环境跳过证书校验
 	})
 	if err != nil {
-		_ = udpConn.Close()
 		return nil, err
 	}
 	return &rawClient{
-		conn:    &v1.Conn{QC: qc, RemoteAddr: qc.RemoteAddr()},
-		udp:     udpConn,
+		conn:    conn,
 		token:   token,
 		agentID: agentID,
 	}, nil
@@ -267,12 +244,9 @@ func (c *rawClient) sendBatch(msg proto.Message) (uint64, int, error) {
 	return seq, len(bw), nil
 }
 
-// close 拆除连接并回收底层 UDP socket（防泄漏，见 dialRawQUIC 注释）。
+// close 拆除连接（UDP socket 由 mbtaquic.Conn.Close 一并回收）。
 func (c *rawClient) close() {
 	_ = c.conn.CloseWithError(0, "bench done")
-	if c.udp != nil {
-		_ = c.udp.Close()
-	}
 }
 
 // benchRawClient 建立完整握手的 rawClient（连接生命周期挂 b.Cleanup）。
@@ -297,8 +271,9 @@ func benchFacadeClient(tb testing.TB, addr string) *mbtago.Client {
 	c, err := mbtago.NewClient(
 		mbtago.WithServer(addr),
 		mbtago.WithAgent("bench-agent", "bench-tok"),
-		mbtago.WithVersion(mbtago.Version1),
-		mbtago.WithV1Credentials(v1.ClientCredentials{InsecureSkipVerify: true}),
+		mbtago.WithVersion(mbtago.VersionQUIC),
+		mbtago.WithQUICCredentials(mbtaquic.ClientCredentials{InsecureSkipVerify: true}),
+		mbtago.WithClientProfile(corepb.Profile_PROFILE_INTL),
 		mbtago.WithDrainTimeout(5*time.Second),
 	)
 	if err != nil {

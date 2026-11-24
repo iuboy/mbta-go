@@ -1,61 +1,38 @@
-// Package mbta 提供 MBTA 协议的多版本客户端/服务端 facade。
+// Package mbta 提供 MBTA 协议的多 binding 客户端/服务端 facade。
 //
-// 支持的版本：
-//   - v1：QUIC + TLS 1.3（mbta/1），默认 profile=intl
-//   - ntls：TCP + TLCP / TLS 1.3（mbta-ntls/1、mbta-tls/1），默认 profile=gm
+// 支持的 binding：
+//   - quic：QUIC + RFC 8998 国密（mbta/2）——传输恒 SM2/SM4-GCM/SM3
+//   - ntls：TCP + TLCP / TLS 1.3（mbta-ntls/1、mbta-tls/1）
 //
-// 版本与 profile 的关系：传输层（QUIC/TCP+TLCP）与应用层密码组合（profile）
-// 正交，但 facade 按版本给出默认组合（见 ProfileFor）；显式指定 Policy/Profile
-// 时以调用方为准。
+// 传输与应用层密码组合（profile）正交（core spec §9.5）：profile MUST 经
+// [WithProfile] 显式配置——facade 不再按 binding 推断默认（mbta/1 时代的
+// v1=intl / ntls=gm 映射已废止，plan-quic-upgrade.md §7-4）。
 package mbta
 
 import (
+	"errors"
 	"fmt"
 
 	corepb "github.com/iuboy/mbta-go/corepb"
-	"github.com/iuboy/mbta-go/ntls"
 )
 
-// ProtocolVersion 是 MBTA 协议版本标识。类型化（而非裸 string）让 WithVersion /
-// Dial / ClientConfig.Version 在编译期拒绝拼错的版本串（"V1"、"v11"）。
+// ProtocolVersion 是 MBTA binding 标识。类型化（而非裸 string）让 WithVersion /
+// Dial / ClientConfig.Version 在编译期拒绝拼错的版本串（"V1"、"quic2"）。
 type ProtocolVersion string
 
-// 版本标识，用于 [NewClient] 的版本分派。
+// binding 标识，用于 [NewClient] 的分派。
 const (
-	Version1    ProtocolVersion = "v1"
+	// VersionQUIC 是 QUIC binding（mbta/2，RFC 8998 国密传输）。mbta/1（TLS 1.3
+	// 传输）已除名（plan-quic-upgrade.md §7）。
+	VersionQUIC ProtocolVersion = "quic"
 	VersionNTLS ProtocolVersion = "ntls"
 )
 
-// NTLSProfileFor 是 ntls profile 推导的唯一权威（服务端/客户端共用——
-// 两侧各自实现已实际漂移过一次，经此单点收敛）。
-// ntls.ModeTLS13（mbta-tls/1 通道）→ intl；ModeTLCP（mbta-ntls/1 通道）→ gm。
-func NTLSProfileFor(mode ntls.Mode) corepb.Profile {
-	if mode.IsTLS13() {
-		return corepb.Profile_PROFILE_INTL // mbta-tls/1（TLS1.3 通道）
-	}
-	return corepb.Profile_PROFILE_GM // mbta-ntls/1（TLCP 通道）
-}
-
-// ProfileFor 返回版本对应的默认应用层密码 profile（v1=intl、ntls=gm；
-// ntls 的 Mode 分支经 NTLSProfileFor 单点推导）。
-// profile 决定 ECDH/KDF/AEAD 组合（X25519+AES-GCM 或 SM2+SM4-GCM），与传输层
-// 选择正交；未显式配置 Profile/Policy 时 facade 按此映射取默认。
-func ProfileFor(v ProtocolVersion) (corepb.Profile, error) {
-	switch v {
-	case Version1:
-		return corepb.Profile_PROFILE_INTL, nil
-	case VersionNTLS:
-		return corepb.Profile_PROFILE_GM, nil
-	default:
-		return corepb.Profile_PROFILE_UNSPECIFIED, fmt.Errorf("unsupported version: %s", v)
-	}
-}
-
-// ImplementedVersions 返回当前已实现的版本集枚举（顺序即注册序：v1 先于
-// ntls）。这是"支持哪些版本"的唯一权威：ParseVersion 的合法集与 server
-// facade 的 binding 注册集都以此为准——新增协议版本时在此追加一项。
+// ImplementedVersions 返回当前已实现的 binding 集枚举（顺序即注册序：quic 先于
+// ntls）。这是"支持哪些 binding"的唯一权威：ParseVersion 的合法集与 server
+// facade 的 binding 注册集都以此为准——新增 binding 时在此追加一项。
 func ImplementedVersions() []ProtocolVersion {
-	return []ProtocolVersion{Version1, VersionNTLS}
+	return []ProtocolVersion{VersionQUIC, VersionNTLS}
 }
 
 // ParseVersion 把字符串解析为 ProtocolVersion。用于从配置文件/环境变量读取的场景
@@ -68,4 +45,13 @@ func ParseVersion(s string) (ProtocolVersion, error) {
 		}
 	}
 	return "", fmt.Errorf("unsupported version: %s (implemented: %v)", s, ImplementedVersions())
+}
+
+// requireProfile 校验 profile 已显式配置（facade 默认映射废止的唯一守卫点，
+// 客户端/服务端两处 init 共用；错误信息按调用侧指名对应选项）。
+func requireProfile(p corepb.Profile) error {
+	if p == corepb.Profile_PROFILE_UNSPECIFIED {
+		return errors.New("profile is required: set it explicitly via WithClientProfile/WithProfile (facade no longer infers profile from binding)")
+	}
+	return nil
 }

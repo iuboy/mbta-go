@@ -1,50 +1,80 @@
 package mbta
 
-// legacy_fixes_test.go：facade 层遗留修复的回归测试——ntls Mode→profile 推导
-//（mbta-tls/1 通道默认 intl、mbta-ntls/1 默认 gm，防"TLS1.3 上跑 SM2/SM4"静默错配）。
+// legacy_fixes_test.go：facade profile 配置契约的回归——默认映射废止后
+// （plan-quic-upgrade.md §7-4），profile MUST 显式配置，未设置时构造期报错；
+// 显式设置后经 derivePolicy 原样落到各子服务器策略。
 
 import (
 	"context"
+	"strings"
 	"testing"
 
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	ntls "github.com/iuboy/mbta-go/ntls"
-	v1 "github.com/iuboy/mbta-go/v1"
+	"github.com/iuboy/mbta-go/quic"
 )
 
-// deriveNTLSProfileForTest 复现 facade 的推导路径并返回 ntls.Server 的策略 profile：
-// 构造 ServerConfig → initNTLSServer（含 derivePolicy 的 Mode 分支）→ 读取子服务器。
-func deriveNTLSProfileForTest(t *testing.T, mode ntls.Mode) corepb.Profile {
+// facadeServerForTest 构造能完成子服务器初始化的最小 facade Server（不 Listen）。
+func facadeServerForTest(t *testing.T, profile corepb.Profile) *Server {
 	t.Helper()
 	s := &Server{cfg: &ServerConfig{
 		EnableV1: false,
-		// ModeTLS13 走 TLS1.3 单证书路径；TLCP 需双 SM2 证书——用占位路径
-		// 通过 NewServer 校验（profile 推导在 Listen 之前完成，不触证书加载）。
-		NTLSCfg: ntlsServerCfgFor(t, mode),
-		Auth:    core.NewStaticTokenValidator(map[string]string{"t": "a"}),
+		Profile:  profile,
+		QUIC:     quic.TransportServerConfig{Address: "127.0.0.1:0"},
+		NTLSCfg:  ntlsServerCfgFor(t, ""),
+		Auth:     core.NewStaticTokenValidator(map[string]string{"t": "a"}),
 		SinkHandler: func(ctx context.Context, ev core.BatchEvent, done func(core.Outcome)) {
 			done(core.Outcome{Level: core.OutcomeAccepted})
 		},
 	}}
-	if err := s.initNTLSServer(); err != nil {
-		t.Fatalf("initNTLSServer: %v", err)
-	}
-	return s.ntlsServer.Config().Policy.Profile
+	return s
 }
 
-// TestNTLSProfileFollowsMode 验证 profile 跟随传输模式：
-// ModeTLCP（TLCP 通道）→ gm；ModeTLS13（TLS1.3 通道）→ intl；零值缺省 = TLCP。
-func TestNTLSProfileFollowsMode(t *testing.T) {
+// TestProfileExplicitRequired 验证 profile 未显式配置时，两个 binding 的 init
+// 都在构造期报错（不再按 binding 推断默认——mbta/1 时代 v1=intl / ntls=gm）。
+func TestProfileExplicitRequired(t *testing.T) {
 	t.Parallel()
-	if got := deriveNTLSProfileForTest(t, ntls.ModeTLCP); got != corepb.Profile_PROFILE_GM {
-		t.Errorf("TLCP channel profile = %v, want gm", got)
+
+	s := facadeServerForTest(t, corepb.Profile_PROFILE_UNSPECIFIED)
+	err := s.initNTLSServer()
+	if err == nil || !strings.Contains(err.Error(), "profile is required") {
+		t.Errorf("initNTLSServer without profile: err = %v, want profile is required", err)
 	}
-	if got := deriveNTLSProfileForTest(t, ""); got != corepb.Profile_PROFILE_GM {
-		t.Errorf("empty mode (default) profile = %v, want gm", got)
+
+	if err := s.initQUICServer(); err == nil || !strings.Contains(err.Error(), "profile is required") {
+		t.Errorf("initQUICServer without profile: err = %v, want profile is required", err)
 	}
-	if got := deriveNTLSProfileForTest(t, ntls.ModeTLS13); got != corepb.Profile_PROFILE_INTL {
-		t.Errorf("TLS1.3 channel profile = %v, want intl", got)
+}
+
+// TestProfileExplicitFlowsToPolicy 验证显式 profile 经 derivePolicy 原样落到
+// 两个子服务器的策略（零值 Policy 回退 DefaultServerPolicy(profile)）。
+func TestProfileExplicitFlowsToPolicy(t *testing.T) {
+	t.Parallel()
+
+	for _, prof := range []corepb.Profile{corepb.Profile_PROFILE_INTL, corepb.Profile_PROFILE_GM} {
+		s := facadeServerForTest(t, prof)
+		if err := s.initNTLSServer(); err != nil {
+			t.Fatalf("initNTLSServer(%v): %v", prof, err)
+		}
+		if err := s.initQUICServer(); err != nil {
+			t.Fatalf("initQUICServer(%v): %v", prof, err)
+		}
+		if got := s.ntlsServer.Config().Policy.Profile; got != prof {
+			t.Errorf("ntls policy profile = %v, want %v", got, prof)
+		}
+		if got := s.quicServer.Config().Policy.Profile; got != prof {
+			t.Errorf("quic policy profile = %v, want %v", got, prof)
+		}
+	}
+}
+
+// TestQUICALPNIsMbta2 验证 QUIC binding 的 ALPN 恒 mbta/2（mbta/1 已除名，
+// plan-quic-upgrade.md §7）。
+func TestQUICALPNIsMbta2(t *testing.T) {
+	t.Parallel()
+	if got := quic.ALPNProtocol; got != "mbta/2" {
+		t.Errorf("quic ALPN = %q, want mbta/2", got)
 	}
 }
 
@@ -59,22 +89,4 @@ func ntlsServerCfgFor(t *testing.T, mode ntls.Mode) ntls.ServerConfig {
 		cfg.EncCertFile, cfg.EncKeyFile = "e.pem", "e.key"
 	}
 	return cfg
-}
-
-// TestV1ProfileIsIntl 验证 v1（QUIC+TLS1.3）恒 intl。
-func TestV1ProfileIsIntl(t *testing.T) {
-	t.Parallel()
-	s := &Server{cfg: &ServerConfig{
-		Auth: core.NewStaticTokenValidator(map[string]string{"t": "a"}),
-		SinkHandler: func(ctx context.Context, ev core.BatchEvent, done func(core.Outcome)) {
-			done(core.Outcome{Level: core.OutcomeAccepted})
-		},
-		V1QUIC: v1.QUICServerConfig{Address: "127.0.0.1:0"},
-	}}
-	if err := s.initV1Server(); err != nil {
-		t.Fatalf("initV1Server: %v", err)
-	}
-	if got := s.v1Server.Config().Policy.Profile; got != corepb.Profile_PROFILE_INTL {
-		t.Errorf("v1 profile = %v, want intl", got)
-	}
 }

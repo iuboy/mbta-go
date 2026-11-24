@@ -17,7 +17,7 @@ import (
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	ntls "github.com/iuboy/mbta-go/ntls"
-	v1 "github.com/iuboy/mbta-go/v1"
+	"github.com/iuboy/mbta-go/quic"
 )
 
 // ClientOption 配置 [Client]（函数式选项）。
@@ -77,7 +77,7 @@ type versionedClient interface {
 
 // ClientConfig 是客户端配置。
 type ClientConfig struct {
-	// 协议版本：Version1 / VersionNTLS 之一，必填。
+	// 协议版本：VersionQUIC / VersionNTLS 之一，必填。
 	// 类型化为 ProtocolVersion，调用方传常量减少拼写错误（initClient 仍运行时分派）。
 	Version ProtocolVersion
 
@@ -102,8 +102,13 @@ type ClientConfig struct {
 	// 是否重投）。高延迟链路调大、快速失败场景调小。
 	AckTimeout time.Duration
 
+	// Profile 是应用层密码组合（intl/gm），MUST 经 [WithProfile] 显式配置——
+	// facade 不再按 binding 推断默认（QUIC 恒 RFC 8998 传输后「按 binding 猜
+	// profile」失去依据，plan-quic-upgrade.md §7）。
+	Profile corepb.Profile
+
 	// 版本专属配置。
-	V1Creds   *v1.ClientCredentials
+	QUICCreds *quic.ClientCredentials
 	NTLSCreds *ntls.ClientCredentials
 
 	// Metrics 可选的可观测性接口（nil=NoOp）。客户端侧指标（BatchesSent/BatchLatency）。
@@ -114,7 +119,7 @@ type ClientConfig struct {
 // 或 [Dial]）。客户端严格按配置指定的版本连接。
 func NewClient(opts ...ClientOption) (*Client, error) {
 	cfg := &ClientConfig{
-		Version: Version1, // Default to v1
+		Version: VersionQUIC, // 默认 QUIC binding（mbta/2）
 	}
 
 	for _, opt := range opts {
@@ -171,7 +176,7 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 //
 //	client, err := mbta.Dial(ctx, "localhost:7400", "my-agent", "secret-token",
 //	    "v1",
-//	    mbta.WithV1Credentials(v1.ClientCredentials{CAFile: "ca.pem"}),
+//	    mbta.WithQUICCredentials(quic.ClientCredentials{CAFile: "ca.pem"}),
 //	)
 //	if err != nil { ... }
 //	defer client.Close()
@@ -207,8 +212,8 @@ func Dial(ctx context.Context, server, agentID, token string, version ProtocolVe
 // initClient 按配置版本构造专属客户端。
 func (c *Client) initClient() (versionedClient, error) {
 	switch c.cfg.Version {
-	case Version1:
-		return c.initV1Client()
+	case VersionQUIC:
+		return c.initQUICClient()
 	case VersionNTLS:
 		return c.initNTLSClient()
 	default:
@@ -399,50 +404,51 @@ func (c *Client) ActiveVersion() ProtocolVersion {
 	return c.cfg.Version
 }
 
-// initV1Client 构造 v1 客户端包装。
+// initQUICClient 构造 QUIC binding（mbta/2）客户端包装。
 // 注意：与 initNTLSClient 是并行字段拷贝——新增共享配置字段时两处必须同步
 // （Commands 曾在 server 侧漏抄，见审查 F1）。
-func (c *Client) initV1Client() (versionedClient, error) {
-	if c.cfg.V1Creds == nil {
-		return nil, core.NewError(core.ErrCodeCredential, "v1 credentials not provided")
+func (c *Client) initQUICClient() (versionedClient, error) {
+	if c.cfg.QUICCreds == nil {
+		return nil, core.NewError(core.ErrCodeCredential, "quic credentials not provided (WithQUICCredentials)")
 	}
-	// profile 由版本映射推导（v1=intl）；版本与 profile 正交，显式需求走 v1 包直连。
-	profile, err := ProfileFor(c.cfg.Version)
-	if err != nil {
+	// profile MUST 显式（WithClientProfile）——默认映射已废止（plan §7-4）。
+	if err := requireProfile(c.cfg.Profile); err != nil {
 		return nil, err
 	}
 
-	cfg := v1.ClientConfig{
-		Transport: v1.QUICClientConfig{
+	cfg := quic.ClientConfig{
+		Transport: quic.TransportClientConfig{
 			Server:      c.cfg.Server,
-			Credentials: c.cfg.V1Creds,
+			Credentials: c.cfg.QUICCreds,
 		},
 		AgentID:      c.cfg.AgentID,
 		Token:        c.cfg.Token,
 		Meta:         c.cfg.Meta,
 		Capabilities: c.cfg.Capabilities,
-		Profile:      profile,
+		Profile:      c.cfg.Profile,
 		Metrics:      c.cfg.Metrics,
 		DrainTimeout: c.cfg.DrainTimeout,
 		AckTimeout:   c.cfg.AckTimeout,
 	}
 
-	client, err := v1.NewClient(cfg)
+	client, err := quic.NewClient(cfg)
 	if err != nil {
 		return nil, err
 	}
 
-	return &versionWrapper[*v1.Client]{client: client}, nil
+	return &versionWrapper[*quic.Client]{client: client}, nil
 }
 
 // initNTLSClient 初始化 NTLS（TCP + TLCP）客户端。
-// 与 initV1Client 并行拷贝——同步义务见彼处注释。
+// 与 initQUICClient 并行拷贝——同步义务见彼处注释。
 func (c *Client) initNTLSClient() (versionedClient, error) {
 	// fail-fast：NewClient 时校验凭证非空。
 	if c.cfg.NTLSCreds == nil {
 		return nil, core.NewError(core.ErrCodeCredential, "ntls credentials not provided")
 	}
-	profile := NTLSProfileFor(c.cfg.NTLSCreds.Mode)
+	if err := requireProfile(c.cfg.Profile); err != nil {
+		return nil, err
+	}
 	cfg := ntls.ClientConfig{
 		Server:       c.cfg.Server,
 		Credentials:  c.cfg.NTLSCreds,
@@ -450,7 +456,7 @@ func (c *Client) initNTLSClient() (versionedClient, error) {
 		Token:        c.cfg.Token,
 		Meta:         c.cfg.Meta,
 		Capabilities: c.cfg.Capabilities,
-		Profile:      profile,
+		Profile:      c.cfg.Profile,
 		Metrics:      c.cfg.Metrics,
 		DrainTimeout: c.cfg.DrainTimeout,
 		AckTimeout:   c.cfg.AckTimeout,
@@ -463,7 +469,7 @@ func (c *Client) initNTLSClient() (versionedClient, error) {
 }
 
 // versionedCore 是两个 binding 客户端的共同方法集（versionWrapper 泛型约束；
-// v1.Client 与 ntls.Client 以指针接收者满足）。ResultHandler/RedirectHandler/
+// quic.Client 与 ntls.Client 以指针接收者满足）。ResultHandler/RedirectHandler/
 // CommandHandler 在 facade 是定义类型，约束里用底层函数签名（方法集匹配要求
 // 参数类型精确一致）。该接口即双 binding 公共方法集的编译期强制——binding
 // 客户端漏实现公共方法在此直接编译失败（拷贝点对称性从事故纪律升级为类型约束）。
@@ -508,7 +514,7 @@ func (w *versionWrapper[C]) PendingSeqs() []uint64 { return w.client.PendingSeqs
 // —— 客户端选项（函数式选项模式）——
 
 // WithVersion 设置协议版本。version 是 ProtocolVersion 类型（typed string），
-// 调用方须传 Version1/VersionNTLS 常量之一；从 string 构造时用 [ParseVersion] 转换。
+// 调用方须传 VersionQUIC/VersionNTLS 常量之一；从 string 构造时用 [ParseVersion] 转换。
 func WithVersion(version ProtocolVersion) ClientOption {
 	return func(cc *ClientConfig) error {
 		cc.Version = version
@@ -552,10 +558,10 @@ func WithCapabilities(caps []string) ClientOption {
 	}
 }
 
-// WithV1Credentials 配置 v1（QUIC + TLS 1.3）的客户端凭证。
-func WithV1Credentials(creds v1.ClientCredentials) ClientOption {
+// WithQUICCredentials 配置 QUIC binding（mbta/2，RFC 8998）的客户端校验配置。
+func WithQUICCredentials(creds quic.ClientCredentials) ClientOption {
 	return func(cc *ClientConfig) error {
-		cc.V1Creds = &creds
+		cc.QUICCreds = &creds
 		return nil
 	}
 }
@@ -599,6 +605,17 @@ func WithAckTimeout(d time.Duration) ClientOption {
 			return core.NewError(core.ErrCodeConfig, "ack timeout must not be negative")
 		}
 		cc.AckTimeout = d
+		return nil
+	}
+}
+
+// WithClientProfile 显式设置应用层密码 profile（intl/gm）。facade 不再按
+// binding 推断默认（plan-quic-upgrade.md §7-4：传输恒国密后「按 binding 猜
+// profile」失去依据）——未设置时 Connect 构造期报错。命名与 [WithClientMetrics]
+// 对称（服务端侧为 [WithProfile]）。
+func WithClientProfile(p corepb.Profile) ClientOption {
+	return func(cc *ClientConfig) error {
+		cc.Profile = p
 		return nil
 	}
 }

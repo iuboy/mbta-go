@@ -6,29 +6,37 @@ AI 编码代理（Codex/Cursor/Claude Code 等）的项目约定见 [AGENTS.md](
 
 ## 开发环境
 
-`go.mod` 已声明国密依赖 `pollux-go`（SM2/SM3/SM4/TLCP），没有本地检出也能
-构建与测试（CI 与下游即此方式）。需要联调本地修改过的 pollux-go 时，在仓库根
-目录自建 `go.work`（已在 `.gitignore` 中，不提交）：
+**前置：同级目录须有 `pollux-go` clone**（QUIC binding 构建前提）：
 
 ```bash
 git clone git@github.com:iuboy/pollux-go.git ../pollux-go
 ```
 
-go.work 内容：
+`go.mod` 有两条国密相关的解析规则：
+
+1. `require github.com/iuboy/pollux-go`（SM2/SM3/SM4/TLCP）——发布版可从 proxy
+   解析，纯 core/ntls 场景没有本地检出也能构建；
+2. `replace github.com/quic-go/quic-go => ../pollux-go/quic-go`——QUIC binding
+   （mbta/2，RFC 8998）引用 pollux-go 仓库内的 quic-go fork 子树（上游没有公开
+   的 TLS 注入点，见 docs/plan-quic-upgrade.md §7）。这是**目录 replace**，路径
+   相对本 go.mod——没有同级 clone 时 `quic/` 包无法构建（CI 须先 checkout
+   pollux-go）。
+
+联调本地修改过的 pollux-go 时，在仓库根自建 `go.work`（已在 `.gitignore` 中，
+不提交）：
 
 ```
-go 1.26.10
+go 1.26.11
 
 use .
 
 replace github.com/iuboy/pollux-go => ../pollux-go
 ```
 
-**不要**写成 `use (. ../pollux-go)`：pollux-go 的 go.mod 有一条
-`replace github.com/quic-go/quic-go => ./quic-go`（国密 QUIC 的 fork 子树，
-上游没有公开的 TLS 注入点）。模块被 `use` 进工作区后这条替换会生效——本地
-跑的就不再是 CI 与下游使用的上游 quic-go，且发布包里并不含该子树。上面的
-`use .` + `replace` 形态让 pollux-go 的本地改动生效、同时保持 quic-go 走上游。
+**不要**写成 `use (. ../pollux-go)`：pollux-go 的 go.mod 有一条指向其内部子树
+的 quic-go replace，`use` 进工作区会让它生效，与本项目 go.mod 的目录 replace
+叠加后解析不一致。上面的 `use .` + `replace` 形态让 pollux-go 的本地改动生效、
+quic-go fork 仍由本项目 go.mod 的目录 replace 解析（两形态结果一致）。
 
 ## 常用命令
 

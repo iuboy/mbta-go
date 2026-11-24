@@ -1,4 +1,4 @@
-package v1
+package quic
 
 // close_quic_test.go：QUIC binding 的关闭语义与 pre-auth 回归（审查 2026-11-23
 // P0-1 / P1-1）。走真实 QUIC 传输——被测行为只在真实传输上出现：
@@ -11,10 +11,7 @@ package v1
 
 import (
 	"context"
-	"crypto/ecdsa"
-	"crypto/elliptic"
 	"crypto/rand"
-	"crypto/tls"
 	"crypto/x509"
 	"crypto/x509/pkix"
 	"encoding/pem"
@@ -31,10 +28,12 @@ import (
 	commonpb "go.opentelemetry.io/proto/slim/otlp/common/v1"
 	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
 
+	gmsmSmx509 "github.com/emmansun/gmsm/smx509"
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"github.com/iuboy/mbta-go/internal/protocol"
-	"github.com/quic-go/quic-go"
+	"github.com/iuboy/pollux-go/sm2"
+	"github.com/iuboy/pollux-go/smx509"
 	"google.golang.org/protobuf/encoding/protowire"
 )
 
@@ -44,11 +43,12 @@ const (
 	closeTestToken = "token-quic-close-test" //nolint:gosec // G101: 测试内存凭证
 )
 
-// writeSelfSignedCert 生成自签服务端证书（ECDSA P-256，SAN = localhost / 127.0.0.1）
-// 并以 PEM 写入 dir，供 v1.Listen 使用。
+// writeSelfSignedCert 生成自签 SM2 服务端证书（SAN = localhost / 127.0.0.1）
+// 并以 PEM 写入 dir，供 quic.Listen 使用（RFC 8998 要求 SM2 证书，非 SM2 公钥
+// 在 loadServerCert 构造期即拒）。
 func writeSelfSignedCert(t *testing.T, dir string) (certFile, keyFile string) {
 	t.Helper()
-	key, err := ecdsa.GenerateKey(elliptic.P256(), rand.Reader)
+	key, err := sm2.GenerateKey(rand.Reader)
 	if err != nil {
 		t.Fatalf("generate key: %v", err)
 	}
@@ -62,11 +62,11 @@ func writeSelfSignedCert(t *testing.T, dir string) (certFile, keyFile string) {
 		KeyUsage:     x509.KeyUsageDigitalSignature,
 		ExtKeyUsage:  []x509.ExtKeyUsage{x509.ExtKeyUsageServerAuth},
 	}
-	der, err := x509.CreateCertificate(rand.Reader, tmpl, tmpl, &key.PublicKey, key)
+	der, err := smx509.CreateCertificate(tmpl, tmpl, &key.PublicKey, key)
 	if err != nil {
 		t.Fatalf("create certificate: %v", err)
 	}
-	keyDER, err := x509.MarshalECPrivateKey(key)
+	keyDER, err := gmsmSmx509.MarshalPKCS8PrivateKey(key)
 	if err != nil {
 		t.Fatalf("marshal key: %v", err)
 	}
@@ -77,10 +77,10 @@ func writeSelfSignedCert(t *testing.T, dir string) (certFile, keyFile string) {
 		}
 		return p
 	}
-	return write("server.crt", "CERTIFICATE", der), write("server.key", "EC PRIVATE KEY", keyDER)
+	return write("server.crt", "CERTIFICATE", der), write("server.key", "PRIVATE KEY", keyDER)
 }
 
-// startCloseTestServer 以真实 QUIC 监听启动 v1 服务端，返回其地址与停机函数。
+// startCloseTestServer 以真实 QUIC 监听启动服务端（mbta/2），返回其地址与停机函数。
 // durable=true 时 ack_mode 为 durable（sink 须经 done 回报持久化结果）。
 func startCloseTestServer(t *testing.T, durable bool, sink core.BatchHandler) (addr string, stop func()) {
 	t.Helper()
@@ -90,7 +90,7 @@ func startCloseTestServer(t *testing.T, durable bool, sink core.BatchHandler) (a
 		policy.AckMode = corepb.AckMode_ACK_MODE_DURABLE
 	}
 	srv, err := NewServer(ServerConfig{
-		Transport: QUICServerConfig{
+		Transport: TransportServerConfig{
 			Address:     "127.0.0.1:0",
 			Credentials: &ServerCredentials{CertFile: certFile, KeyFile: keyFile},
 			IdleTimeout: 10 * time.Second,
@@ -129,7 +129,8 @@ func startCloseTestServer(t *testing.T, durable bool, sink core.BatchHandler) (a
 func dialCloseTestClient(t *testing.T, addr string) *Client {
 	t.Helper()
 	c, err := NewClient(ClientConfig{
-		Transport: QUICClientConfig{
+		Profile: corepb.Profile_PROFILE_INTL,
+		Transport: TransportClientConfig{
 			Server:      addr,
 			Credentials: &ClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试内自签证书
 			IdleTimeout: 10 * time.Second,
@@ -324,7 +325,7 @@ func TestClose_ServerShutdownDeliversFinalResults(t *testing.T) {
 // （实测约 144MiB/连接）。白盒断言 transport 内部状态。
 func TestPreAuth_DataFramesNotQueued(t *testing.T) {
 	certFile, keyFile := writeSelfSignedCert(t, t.TempDir())
-	ln, err := Listen(QUICServerConfig{
+	ln, err := Listen(TransportServerConfig{
 		Address:     "127.0.0.1:0",
 		Credentials: &ServerCredentials{CertFile: certFile, KeyFile: keyFile},
 	})
@@ -356,25 +357,20 @@ func TestPreAuth_DataFramesNotQueued(t *testing.T) {
 		ac <- accepted{tr: tr}
 	}()
 
-	// 原始 QUIC 对端，不经 v1.Client：不做 HELLO。
-	attackerUDP, err := net.ListenUDP("udp", &net.UDPAddr{IP: net.IPv4(127, 0, 0, 1)})
-	if err != nil {
-		t.Fatalf("listen UDP: %v", err)
-	}
-	defer attackerUDP.Close()
-	tlsCfg := &tls.Config{
-		MinVersion:         tls.VersionTLS13,
-		NextProtos:         []string{ALPNProtocol},
-		InsecureSkipVerify: true, //nolint:gosec // 测试内自签证书
-	}
-	aconn, err := quic.Dial(ctx, attackerUDP, ln.Addr(), tlsCfg, &quic.Config{MaxIdleTimeout: 10 * time.Second, EnableDatagrams: true})
+	// 原始 QUIC 对端，不经 Client：不做 HELLO。传输层握手仍走 GM（服务端恒
+	// RFC 8998，stdlib TLS 客户端无法与之握手）——本测试针对的是认证后的
+	// MBTA pre-auth 面，而非 TLS 拒绝面。
+	aconn, err := Dial(ctx, TransportClientConfig{
+		Server:      ln.Addr().String(),
+		Credentials: &ClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试内自签证书
+	})
 	if err != nil {
 		t.Fatalf("QUIC dial: %v", err)
 	}
 	defer aconn.CloseWithError(0, "done") //nolint:errcheck // 测试收尾的尽力关闭
 
 	// 首个流必须是 control：发一个未注册类型的空 control 帧让服务端建立 transport。
-	ctrl, err := aconn.OpenStreamSync(ctx)
+	ctrl, err := aconn.QC.OpenStreamSync(ctx)
 	if err != nil {
 		t.Fatalf("open control stream: %v", err)
 	}
@@ -388,7 +384,7 @@ func TestPreAuth_DataFramesNotQueued(t *testing.T) {
 	tr := acc.tr
 	defer tr.Close()
 
-	ds, err := aconn.OpenStreamSync(ctx)
+	ds, err := aconn.QC.OpenStreamSync(ctx)
 	if err != nil {
 		t.Fatalf("open data stream: %v", err)
 	}

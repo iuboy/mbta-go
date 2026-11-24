@@ -4,12 +4,18 @@ MBTA (Mebsuta Binary Transport Agent) — 高性能二进制日志传输协议�
 
 ## 协议版本
 
-| 传输            | ALPN          | 传输层                     | 密码 profile        | 状态    |
-| --------------- | ------------- | -------------------------- | ------------------- | ------- |
-| v1              | `mbta/1`      | QUIC + TLS 1.3             | intl（X25519/AES-GCM）/ gm | ✅ 可用 |
-| ntls            | `mbta-ntls/1` | TCP + NTLS/TLCP            | gm（SM2/SM4-GCM）   | ✅ 可用 |
+| 传输 | ALPN | 传输层 | 状态 |
+| --- | --- | --- | --- |
+| quic | `mbta/2` | QUIC + RFC 8998（SM2/SM4-GCM/SM3） | ✅ 可用（`mbta/1` TLS 1.3 已除名） |
+| ntls | `mbta-tls/1` | TCP + TLS 1.3 | ✅ 可用 |
+| ntls | `mbta-ntls/1` | TCP + TLCP | ✅ 可用 |
+
+> 应用层密码 profile（intl/gm）与传输层正交，**MUST 显式配置**
+> （`WithClientProfile`/`WithProfile`）——facade 不再按 binding 推断默认。
 
 > 协议完整规格见 [docs/mbta-core-spec.md](./docs/mbta-core-spec.md)（r3）。
+> QUIC binding 的 quic-go fork 解析依赖同级目录的 pollux-go clone（go.mod 目录
+> replace），见 [CONTRIBUTING.md](./CONTRIBUTING.md) 开发环境一节。
 >
 > **本地开发 / 源码构建说明**：ntls（TCP + TLCP）绑定依赖私有库
 > `github.com/iuboy/pollux-go`（提供 SM2/SM3/SM4/TLCP 实现），该依赖通过
@@ -29,10 +35,12 @@ go get github.com/iuboy/mbta-go
 
 ```go
 client, err := mbta.Dial(ctx, "localhost:7400", "my-agent", "secret-token",
-    mbta.WithV1Credentials(v1.ClientCredentials{
-        CAFile:     "ca.pem",
+    mbta.WithVersion(mbta.VersionQUIC), // mbta/2（RFC 8998 国密传输；默认）
+    mbta.WithQUICCredentials(quic.ClientCredentials{
+        CAFile:     "ca.pem",       // SM2 CA 证书
         ServerName: "mbta-server",
     }),
+    mbta.WithClientProfile(corepb.Profile_PROFILE_GM),
 )
 if err != nil {
     log.Fatal(err)
@@ -66,10 +74,12 @@ seq, err := client.SendLogs(ctx, &logspb.LogsData{
 client, err := mbta.NewClient(
     mbta.WithServer("localhost:7400"),
     mbta.WithAgent("my-agent", "secret-token"),
-    mbta.WithV1Credentials(v1.ClientCredentials{
+    mbta.WithVersion(mbta.VersionQUIC),
+    mbta.WithQUICCredentials(quic.ClientCredentials{
         CAFile:     "ca.pem",
         ServerName: "mbta-server",
     }),
+    mbta.WithClientProfile(corepb.Profile_PROFILE_GM),
 )
 if err != nil {
     log.Fatal(err)
@@ -92,13 +102,14 @@ seq, err := client.SendLogs(ctx, batch)
 
 ```go
 server, err := mbta.NewServer(
-    mbta.WithV1(v1.QUICServerConfig{
+    mbta.WithQUIC(quic.TransportServerConfig{
         Address: "0.0.0.0:7400",
-        Credentials: &v1.ServerCredentials{
-            CertFile: "server.pem",
+        Credentials: &quic.ServerCredentials{
+            CertFile: "server.pem", // SM2 证书（RFC 8998）
             KeyFile:  "server.key",
         },
     }),
+    mbta.WithProfile(corepb.Profile_PROFILE_GM),
     // 注册式 sink：供给偏好（Raw/Durable/Async）静态声明
     mbta.WithSink(core.SinkOptions{Durable: true},
         func(ctx context.Context, ev core.BatchEvent, done func(core.Outcome)) {
@@ -163,8 +174,9 @@ default:
 | `WithVersion(v)`           | 指定协议版本（`v1`/`ntls`）         |
 | `WithAgentMeta(meta)`      | 设置 HELLO 元数据（hostname/os 等） |
 | `WithCapabilities(caps)`   | 声明能力（datagram/control_commands 等） |
-| `WithV1Credentials(creds)` | 配置 V1（QUIC）TLS 凭据             |
+| `WithQUICCredentials(c)`   | 配置 QUIC（mbta/2）证书校验配置      |
 | `WithNTLSCredentials(cfg)` | 配置 NTLS（TCP+TLCP）凭据           |
+| `WithClientProfile(p)`     | 显式设置应用层 profile（intl/gm，必填） |
 | `WithClientMetrics(m)`     | 注入指标收集器                      |
 | `WithDrainTimeout(d)`      | Close 排空超时                      |
 
@@ -172,11 +184,12 @@ default:
 
 | 选项                        | 说明                              |
 | --------------------------- | --------------------------------- |
-| `WithV1(cfg)`               | 启用 V1（QUIC）监听               |
+| `WithQUIC(cfg)`             | 启用 QUIC（mbta/2）监听           |
 | `WithNTLS(cfg)`             | 启用 NTLS（TCP+TLCP）监听         |
-| `WithoutV1()`               | 关闭默认 V1 监听（仅用 NTLS）     |
+| `WithoutQUIC()`             | 关闭默认 QUIC 监听（仅用 NTLS）   |
 | `WithAuth(validator)`       | 设置令牌验证器                    |
 | `WithPolicy(policy)`        | 设置服务端策略（profile/ack_mode/credits/limits） |
+| `WithProfile(p)`            | 显式设置应用层 profile（intl/gm，必填） |
 | `WithSink(opts, handler)`   | 注册数据处理器（必需）            |
 | `WithSinkQueue(size, maxB)` | sink 队列条数+字节双限界          |
 | `WithSinkDeadline(d)`       | handler done 超时（合成 released） |
@@ -201,7 +214,7 @@ default:
 ┌─────────────────────────────────┐
 │  client.go / server.go          │  门面：Option API + 版本→profile 映射
 ├─────────────────────────────────┤
-│  v1/  ntls/                     │  传输 binding（QUIC / TCP+TLCP）
+│  quic/  ntls/                   │  传输 binding（QUIC+RFC8998 / TCP+TLCP|TLS1.3）
 ├─────────────────────────────────┤
 │  internal/protocol              │  协议核心（1-RTT 握手/credit/RESULT/状态机）
 │  internal/binding               │  共享 accept/握手编排

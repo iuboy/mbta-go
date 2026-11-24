@@ -26,7 +26,7 @@ import (
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	ntls "github.com/iuboy/mbta-go/ntls"
-	v1 "github.com/iuboy/mbta-go/v1"
+	"github.com/iuboy/mbta-go/quic"
 )
 
 // --- 公共 fixture（测试自给，维持黑盒视角）---
@@ -186,16 +186,18 @@ func waitServerExit(t *testing.T, ch <-chan error) {
 	}
 }
 
-// v1ServerOpts 组装 v1 QUIC server 的公共配置（证书在 test/data/certificates/）。
+// quicServerOpts 组装 QUIC（mbta/2）server 的公共配置（SM2 证书在
+// test/data/ntls/，make gen-certs 生成；工作目录为 test/，路径相对之）。
 func v1ServerOpts(tok, agentID string) []mbtago.ServerOption {
 	return []mbtago.ServerOption{
-		mbtago.WithV1(v1.QUICServerConfig{
+		mbtago.WithQUIC(quic.TransportServerConfig{
 			Address: "127.0.0.1:0",
-			Credentials: &v1.ServerCredentials{
-				CertFile: "data/certificates/server.crt",
-				KeyFile:  "data/certificates/server.key",
+			Credentials: &quic.ServerCredentials{
+				CertFile: "data/ntls/sm2_sign_cert.pem",
+				KeyFile:  "data/ntls/sm2_sign_key.pem",
 			},
 		}),
+		mbtago.WithProfile(corepb.Profile_PROFILE_INTL),
 		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{tok: agentID})),
 	}
 }
@@ -206,8 +208,9 @@ func newV1Client(t *testing.T, addr, agentID, token string) *mbtago.Client {
 	c, err := mbtago.NewClient(
 		mbtago.WithServer(addr),
 		mbtago.WithAgent(agentID, token),
-		mbtago.WithVersion(mbtago.Version1),
-		mbtago.WithV1Credentials(v1.ClientCredentials{InsecureSkipVerify: true}),
+		mbtago.WithVersion(mbtago.VersionQUIC),
+		mbtago.WithQUICCredentials(quic.ClientCredentials{InsecureSkipVerify: true}),
+		mbtago.WithClientProfile(corepb.Profile_PROFILE_INTL),
 		mbtago.WithDrainTimeout(5*time.Second),
 	)
 	if err != nil {
@@ -312,7 +315,7 @@ func TestIntegration_NTLS_TLCP_GM(t *testing.T) {
 	sink := &batchRecorder{}
 	tok, agentID := randToken(), randAgentID()
 	srv := startServer(t,
-		mbtago.WithoutV1(), // 仅 ntls，避免默认 v1 因无证书启动失败
+		mbtago.WithoutQUIC(), // 仅 ntls，避免默认 QUIC 因无证书启动失败
 		mbtago.WithNTLS(ntls.ServerConfig{
 			Address:      "127.0.0.1:0",
 			SignCertFile: "data/ntls/sm2_sign_cert.pem",
@@ -320,6 +323,7 @@ func TestIntegration_NTLS_TLCP_GM(t *testing.T) {
 			EncCertFile:  "data/ntls/sm2_enc_cert.pem",
 			EncKeyFile:   "data/ntls/sm2_enc_key.pem",
 		}),
+		mbtago.WithProfile(corepb.Profile_PROFILE_GM),
 		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{tok: agentID})),
 		mbtago.WithSink(core.SinkOptions{}, sink.handler),
 	)
@@ -328,6 +332,7 @@ func TestIntegration_NTLS_TLCP_GM(t *testing.T) {
 		mbtago.WithServer(srv.Addr()),
 		mbtago.WithAgent(agentID, tok),
 		mbtago.WithVersion(mbtago.VersionNTLS),
+		mbtago.WithClientProfile(corepb.Profile_PROFILE_GM),
 		mbtago.WithNTLSCredentials(ntls.ClientCredentials{
 			SignCertFile: "data/ntls/sm2_sign_cert.pem",
 			SignKeyFile:  "data/ntls/sm2_sign_key.pem",
@@ -365,7 +370,7 @@ func TestIntegration_NTLS_MTLS_RejectsCertlessClient(t *testing.T) {
 	sink := &batchRecorder{}
 	tok, agentID := randToken(), randAgentID()
 	srv := startServer(t,
-		mbtago.WithoutV1(),
+		mbtago.WithoutQUIC(),
 		mbtago.WithNTLS(ntls.ServerConfig{
 			Address:      "127.0.0.1:0",
 			SignCertFile: "data/ntls/sm2_sign_cert.pem",
@@ -374,6 +379,7 @@ func TestIntegration_NTLS_MTLS_RejectsCertlessClient(t *testing.T) {
 			EncKeyFile:   "data/ntls/sm2_enc_key.pem",
 			CAFile:       "data/ntls/sm2_ca.pem", // mTLS：要求并校验客户端证书
 		}),
+		mbtago.WithProfile(corepb.Profile_PROFILE_GM),
 		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{tok: agentID})),
 		mbtago.WithSink(core.SinkOptions{}, sink.handler),
 	)
@@ -383,6 +389,7 @@ func TestIntegration_NTLS_MTLS_RejectsCertlessClient(t *testing.T) {
 		mbtago.WithServer(srv.Addr()),
 		mbtago.WithAgent(agentID, tok),
 		mbtago.WithVersion(mbtago.VersionNTLS),
+		mbtago.WithClientProfile(corepb.Profile_PROFILE_GM),
 		mbtago.WithNTLSCredentials(ntls.ClientCredentials{CAFile: "data/ntls/sm2_ca.pem"}),
 	)
 	if err != nil {
@@ -400,7 +407,7 @@ func TestIntegration_NTLS_MTLS_AcceptsCertedClient(t *testing.T) {
 	sink := &batchRecorder{}
 	tok, agentID := randToken(), randAgentID()
 	srv := startServer(t,
-		mbtago.WithoutV1(),
+		mbtago.WithoutQUIC(),
 		mbtago.WithNTLS(ntls.ServerConfig{
 			Address:      "127.0.0.1:0",
 			SignCertFile: "data/ntls/sm2_sign_cert.pem",
@@ -409,6 +416,7 @@ func TestIntegration_NTLS_MTLS_AcceptsCertedClient(t *testing.T) {
 			EncKeyFile:   "data/ntls/sm2_enc_key.pem",
 			CAFile:       "data/ntls/sm2_ca.pem",
 		}),
+		mbtago.WithProfile(corepb.Profile_PROFILE_GM),
 		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{tok: agentID})),
 		mbtago.WithSink(core.SinkOptions{}, sink.handler),
 	)
@@ -417,6 +425,7 @@ func TestIntegration_NTLS_MTLS_AcceptsCertedClient(t *testing.T) {
 		mbtago.WithServer(srv.Addr()),
 		mbtago.WithAgent(agentID, tok),
 		mbtago.WithVersion(mbtago.VersionNTLS),
+		mbtago.WithClientProfile(corepb.Profile_PROFILE_GM),
 		mbtago.WithNTLSCredentials(ntls.ClientCredentials{
 			SignCertFile: "data/ntls/sm2_sign_cert.pem",
 			SignKeyFile:  "data/ntls/sm2_sign_key.pem",

@@ -1,6 +1,10 @@
-package v1
+package quic
 
-import "testing"
+import (
+	"testing"
+
+	corepb "github.com/iuboy/mbta-go/corepb"
+)
 
 // TestNewClientInjectsHeartbeat 断言 QUIC binding 注入应用层心跳。
 //
@@ -12,7 +16,8 @@ import "testing"
 // 端到端验收看部署侧 journal（不再出现周期性 disconnect→handshake）。
 func TestNewClientInjectsHeartbeat(t *testing.T) {
 	c, err := NewClient(ClientConfig{
-		Transport: QUICClientConfig{Server: "127.0.0.1:1"},
+		Profile:   corepb.Profile_PROFILE_INTL,
+		Transport: TransportClientConfig{Server: "127.0.0.1:1"},
 		AgentID:   "heartbeat-injection-test",
 		Token:     "tok-heartbeat-test",
 	})

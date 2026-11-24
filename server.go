@@ -15,7 +15,7 @@ import (
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"github.com/iuboy/mbta-go/internal/protocol"
 	ntls "github.com/iuboy/mbta-go/ntls"
-	v1 "github.com/iuboy/mbta-go/v1"
+	"github.com/iuboy/mbta-go/quic"
 )
 
 // ServerOption 配置 [Server]（函数式选项，gRPC/Kubernetes 同款模式）。
@@ -30,9 +30,9 @@ type ServerOption func(*ServerConfig) error
 // facade 分派面零改动。
 type Server struct {
 	cfg        *ServerConfig
-	v1Server   *v1.Server
+	quicServer *quic.Server
 	ntlsServer *ntls.Server
-	// bindings 是 ALPN → binding 注册表（分派表）。v1Server/ntlsServer
+	// bindings 是 ALPN → binding 注册表（分派表）。quicServer/ntlsServer
 	// 字段保留供诊断/测试直读子服务器 Config；生命周期与命令分派一律走
 	// 注册表，不再逐字段硬编码。
 	bindings map[string]*binding
@@ -48,7 +48,7 @@ type Server struct {
 // name 用于错误包装前缀（与历史 "v1"/"ntls" 文案恒等），alpn 是注册表键。
 type binding struct {
 	name string // 错误包装名（"v1"/"ntls"）
-	alpn string // 线协议标识（"mbta/1"、"mbta-ntls/1"、"mbta-tls/1"）
+	alpn string // 线协议标识（"mbta/2"、"mbta-ntls/1"、"mbta-tls/1"）
 
 	start       func(ctx context.Context) error
 	close       func() error
@@ -87,8 +87,12 @@ type ServerConfig struct {
 	SinkOpts    core.SinkOptions
 	SinkHandler core.BatchHandler
 
-	// 版本专属配置。
-	V1QUIC  v1.QUICServerConfig
+	// Profile 是应用层密码组合（intl/gm），MUST 经 [WithProfile] 显式配置——
+	// facade 不再按 binding 推断默认（plan-quic-upgrade.md §7-4）。
+	Profile corepb.Profile
+
+	// binding 专属配置。
+	QUIC    quic.TransportServerConfig
 	NTLSCfg ntls.ServerConfig
 
 	// MaxConcurrentConns 可选：并发连接上限（各版本共用）。0 = 使用各版本默认
@@ -135,12 +139,12 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	if cfg.SinkHandler == nil {
 		return nil, core.NewError(core.ErrCodeConfig, "SinkHandler is required")
 	}
-	// EnableV1 默认开启且 V1QUIC.Address 必填：仅想启用 NTLS 的用户若忘记
-	// WithoutV1()，此前要到 Start() 才报出一条指向从未配置的 v1 的地址错误——
+	// EnableQUIC 默认开启且 QUIC.Address 必填：仅想启用 NTLS 的用户若忘记
+	// WithoutQUIC()，此前要到 Start() 才报出一条指向从未配置的 QUIC 的地址错误——
 	// 构造期 fail-fast 并提示关闭路径（同文件自述的 fail-fast 原则）。
-	if cfg.EnableV1 && cfg.V1QUIC.Address == "" {
+	if cfg.EnableV1 && cfg.QUIC.Address == "" {
 		return nil, core.NewError(core.ErrCodeConfig,
-			"EnableV1 (default on) requires V1QUIC.Address; configure it or disable v1 via the WithoutV1 option")
+			"EnableQUIC (default on) requires QUIC.Address; configure it or disable QUIC via the WithoutQUIC option")
 	}
 
 	return &Server{cfg: cfg}, nil
@@ -161,7 +165,7 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// init 在锁内完成，与 Close 的锁内读同步（避免 data race）。
 	if s.cfg.EnableV1 {
-		if err := s.initV1Server(); err != nil {
+		if err := s.initQUICServer(); err != nil {
 			s.started = false
 			s.mu.Unlock()
 			return core.WrapError(core.ErrCodeConfig, "init v1", err)
@@ -172,11 +176,11 @@ func (s *Server) Start(ctx context.Context) error {
 			// initNTLSServer 失败：清理已初始化的 v1Server，避免资源残留。
 			// Close 失败留痕（listener/端口未释放会被 init 错误掩盖——兜底
 			// 留痕约定）。
-			if s.v1Server != nil {
-				if closeErr := s.v1Server.Close(); closeErr != nil {
+			if s.quicServer != nil {
+				if closeErr := s.quicServer.Close(); closeErr != nil {
 					slog.Debug("cleanup v1 server after ntls init failure", "error", closeErr)
 				}
-				s.v1Server = nil
+				s.quicServer = nil
 			}
 			s.started = false
 			s.mu.Unlock()
@@ -300,16 +304,16 @@ func withZstdDict(p core.ServerPolicy, dictID uint32, dict []byte) core.ServerPo
 	return p
 }
 
-// initV1Server 构造 v1 子服务器（仅赋值字段，不启动；须在锁内调用）。
-func (s *Server) initV1Server() error {
-	profile, err := ProfileFor(Version1)
-	if err != nil {
+// initQUICServer 构造 QUIC 子服务器（仅赋值字段，不启动；须在锁内调用）。
+func (s *Server) initQUICServer() error {
+	// profile MUST 显式（WithProfile）——默认映射已废止（plan-quic-upgrade.md §7-4）。
+	if err := requireProfile(s.cfg.Profile); err != nil {
 		return err
 	}
-	cfg := v1.ServerConfig{
-		Transport:          s.cfg.V1QUIC,
+	cfg := quic.ServerConfig{
+		Transport:          s.cfg.QUIC,
+		Policy:             withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict),
 		Auth:               s.cfg.Auth,
-		Policy:             withZstdDict(derivePolicy(s.cfg.Policy, profile), s.cfg.ZstdDictID, s.cfg.ZstdDict),
 		Metrics:            s.cfg.Metrics,
 		RedirectChecker:    s.cfg.RedirectChecker,
 		OnSession:          s.cfg.OnSession,
@@ -323,11 +327,11 @@ func (s *Server) initV1Server() error {
 		Commands:           s.cfg.Commands,
 	}
 
-	v1srv, err := v1.NewServer(cfg)
+	qsrv, err := quic.NewServer(cfg)
 	if err != nil {
-		return err // v1.NewServer 已 wrap ErrCodeConfig + 具体字段，无需再包一层
+		return err // quic.NewServer 已 wrap ErrCodeConfig + 具体字段，无需再包一层
 	}
-	s.v1Server = v1srv
+	s.quicServer = qsrv
 	return nil
 }
 
@@ -336,18 +340,18 @@ func (s *Server) initV1Server() error {
 func (s *Server) registerBindings() {
 	s.bindings = nil
 	s.order = nil
-	if s.v1Server != nil {
-		v1srv := s.v1Server
+	if s.quicServer != nil {
+		qsrv := s.quicServer
 		s.registerBinding(binding{
-			name:  "v1",
-			alpn:  v1.ALPNProtocol,
-			start: func(ctx context.Context) error { return v1srv.Start(ctx) },
-			close: func() error { return v1srv.Close() },
-			addr:  func() string { return v1srv.Addr() },
-			// v1.Server.SendCommand 委托共享注册表（nil 注册表安全返回
+			name:  "quic",
+			alpn:  quic.ALPNProtocol,
+			start: func(ctx context.Context) error { return qsrv.Start(ctx) },
+			close: func() error { return qsrv.Close() },
+			addr:  func() string { return qsrv.Addr() },
+			// quic.Server.SendCommand 委托共享注册表（nil 注册表安全返回
 			// ErrAgentNotConnected），与字段硬编码时代的分派路径恒等。
 			sendCommand: func(ctx context.Context, agentID string, cmd *corepb.ControlCommand) (*corepb.ControlCommandAck, error) {
-				return v1srv.SendCommand(ctx, agentID, cmd)
+				return qsrv.SendCommand(ctx, agentID, cmd)
 			},
 		})
 	}
@@ -375,11 +379,13 @@ func (s *Server) registerBindings() {
 
 // initNTLSServer 构造 ntls 子服务器（仅赋值字段，不启动；须在锁内调用）。
 func (s *Server) initNTLSServer() error {
-	profile := NTLSProfileFor(s.cfg.NTLSCfg.Mode)
+	if err := requireProfile(s.cfg.Profile); err != nil {
+		return err
+	}
 	cfg := s.cfg.NTLSCfg
 	cfg.Auth = s.cfg.Auth
 	cfg.Epochs = s.epochs // facade 双监听共享
-	cfg.Policy = withZstdDict(derivePolicy(s.cfg.Policy, profile), s.cfg.ZstdDictID, s.cfg.ZstdDict)
+	cfg.Policy = withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict)
 	cfg.Metrics = s.cfg.Metrics
 	cfg.RedirectChecker = s.cfg.RedirectChecker
 	cfg.OnSession = s.cfg.OnSession
@@ -402,20 +408,30 @@ func (s *Server) initNTLSServer() error {
 
 // —— 服务端选项（函数式选项模式）——
 
-// WithoutV1 禁用 v1（QUIC + TLS 1.3）。v1 默认启用（兼容旧用法）；
+// WithoutQUIC 禁用 QUIC binding（mbta/2）。QUIC 默认启用（兼容旧用法）；
 // 仅需 NTLS 时用本选项关闭，避免意外拉起 v1 listener。
-func WithoutV1() ServerOption {
+func WithoutQUIC() ServerOption {
 	return func(sc *ServerConfig) error {
 		sc.EnableV1 = false
 		return nil
 	}
 }
 
-// WithV1 启用 v1 并指定 QUIC 配置（覆盖默认的 V1QUIC 零值）。
-func WithV1(cfg v1.QUICServerConfig) ServerOption {
+// WithProfile 显式设置应用层密码 profile（intl/gm）。facade 不再按 binding
+// 推断默认（plan-quic-upgrade.md §7-4）——未设置时 NewServer 构造期报错；
+// Policy.Profile 非零时以 Policy 为准（Policy 优先级高于本选项）。
+func WithProfile(p corepb.Profile) ServerOption {
+	return func(sc *ServerConfig) error {
+		sc.Profile = p
+		return nil
+	}
+}
+
+// WithQUIC 启用 QUIC binding（mbta/2，RFC 8998）并指定配置。
+func WithQUIC(cfg quic.TransportServerConfig) ServerOption {
 	return func(sc *ServerConfig) error {
 		sc.EnableV1 = true
-		sc.V1QUIC = cfg
+		sc.QUIC = cfg
 		return nil
 	}
 }

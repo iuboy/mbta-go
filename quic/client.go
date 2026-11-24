@@ -1,4 +1,4 @@
-package v1
+package quic
 
 import (
 	"context"
@@ -17,12 +17,13 @@ import (
 
 // ClientConfig 是 v1 客户端配置。
 type ClientConfig struct {
-	Transport    QUICClientConfig  // QUIC 连接配置
-	AgentID      string            // agent ID
-	Token        string            // 认证 token（不上 wire，仅参与 token_proof HMAC）
-	Meta         map[string]string // HELLO 元数据（hostname/os/agent_version 等，可选）
-	Capabilities []string          // 客户端能力（与服务端 policy 协商取交集）
-	// Profile 是应用层密码组合。0 = 默认 PROFILE_INTL（v1 binding 即国际套件）。
+	Transport    TransportClientConfig // QUIC 连接配置
+	AgentID      string                // agent ID
+	Token        string                // 认证 token（不上 wire，仅参与 token_proof HMAC）
+	Meta         map[string]string     // HELLO 元数据（hostname/os/agent_version 等，可选）
+	Capabilities []string              // 客户端能力（与服务端 policy 协商取交集）
+	// Profile 是应用层密码组合（intl/gm），MUST 显式设置——本包不设默认
+	// （plan-quic-upgrade.md §7-4），零值在构造期报错。
 	Profile corepb.Profile
 
 	Metrics      core.Metrics  // 可选：客户端可观测性指标（nil=NoOp）
@@ -30,7 +31,7 @@ type ClientConfig struct {
 	AckTimeout   time.Duration // 单批 RESULT 等待上限。0=默认(5min)；超时以 "timeout" 通知应用
 }
 
-// Client 是 v1 binding 的 MBTA 客户端：连接服务端并发送信号批次。
+// Client 是 QUIC binding（mbta/2）的 MBTA 客户端：连接服务端并发送信号批次。
 //
 // Client 是薄包装：协议逻辑（状态机/握手/RESULT/drain/heartbeat）全部委托给
 // protocol.CoreClient；传输帧 I/O 下沉到 v1ClientTransport（QUIC 多流适配）。
@@ -220,16 +221,13 @@ func (w *quicStreamWrapper) writeFrameCtx(ctx context.Context, typ uint8, payloa
 	return core.Write(w, typ, 0, payload)
 }
 
-// NewClient 创建 v1 客户端（仅构造不连接；连接用 [Client.Connect]）。
+// NewClient 创建 QUIC binding 客户端（仅构造不连接；连接用 [Client.Connect]）。
 func NewClient(cfg ClientConfig) (*Client, error) {
 	if err := core.ValidateHostPort(cfg.Transport.Server); err != nil {
 		return nil, core.WrapError(core.ErrCodeConfig, "Transport.Server", err)
 	}
-	// v1 binding 默认国际 profile（X25519+HKDF-SHA256+AES-256-GCM）。
-	if cfg.Profile == corepb.Profile_PROFILE_UNSPECIFIED {
-		cfg.Profile = corepb.Profile_PROFILE_INTL
-	}
-	// 公共校验 + CoreClient 构造委托 binding.NewClientCore（v1/ntls 共享）。
+	// profile MUST 显式：不回填默认（零值由 binding.NewClientCore 拒绝）。
+	// 公共校验 + CoreClient 构造委托 binding.NewClientCore（quic/ntls 共享）。
 	cc, err := binding.NewClientCore(binding.ClientCoreConfig{
 		AgentID:      cfg.AgentID,
 		Meta:         cfg.Meta,
@@ -323,7 +321,7 @@ func (c *Client) Connect(ctx context.Context) error {
 		},
 	)
 	// 握手失败清理：binding.Handshake 内部已调 cc.Close()（关 transport + 取消 lifecycle
-	// + 等 goroutine），但 cc.Close 只关 QUIC conn 本身，不清外层 v1.Client 的 c.conn 引用。
+	// + 等 goroutine），但 cc.Close 只关 QUIC conn 本身，不清外层 Client 的 c.conn 引用。
 	// 此处清理 c.conn（置 nil 防 use-after-close）并兜底关 conn（幂等，conn 可能已被 cc.Close 关闭）。
 	// v1 client transport 自身不开 goroutine（lifecycle goroutine 由 StartLifecycle 启动，
 	// 握手失败时未启动），故无 transport goroutine 泄漏风险。

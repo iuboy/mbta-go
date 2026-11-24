@@ -14,7 +14,7 @@ import (
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"github.com/iuboy/mbta-go/internal/protocol"
 	ntls "github.com/iuboy/mbta-go/ntls"
-	v1 "github.com/iuboy/mbta-go/v1"
+	"github.com/iuboy/mbta-go/quic"
 )
 
 // sinkStub 返回通过 facade 校验所需的最小 sink handler。
@@ -33,12 +33,13 @@ func newDispatchServer(t *testing.T, enableV1, enableNTLS bool, ntlsMode ntls.Mo
 		Auth:        core.NewStaticTokenValidator(map[string]string{"t": "a"}),
 		SinkHandler: sinkStub(),
 		NTLSCfg:     ntlsServerCfgFor(t, ntlsMode),
-		V1QUIC:      v1.QUICServerConfig{Address: "127.0.0.1:0"},
+		QUIC:        quic.TransportServerConfig{Address: "127.0.0.1:0"},
+		Profile:     corepb.Profile_PROFILE_INTL,
 	}
 	s := &Server{cfg: cfg}
 	if enableV1 {
-		if err := s.initV1Server(); err != nil {
-			t.Fatalf("initV1Server: %v", err)
+		if err := s.initQUICServer(); err != nil {
+			t.Fatalf("initQUICServer: %v", err)
 		}
 	}
 	if enableNTLS {
@@ -50,23 +51,23 @@ func newDispatchServer(t *testing.T, enableV1, enableNTLS bool, ntlsMode ntls.Mo
 	return s
 }
 
-// TestDispatchTableV1Only 验证 v1-only 注册表：ALPN 键 = mbta/1、注册序唯
-// v1、Addr/命令分派落 v1（未启动前 Addr 为空串——与字段硬编码时代恒等）。
+// TestDispatchTableV1Only 验证 QUIC-only 注册表：ALPN 键 = mbta/2、注册序唯
+// quic、Addr/命令分派落 quic（未启动前 Addr 为空串——与字段硬编码时代恒等）。
 func TestDispatchTableV1Only(t *testing.T) {
 	t.Parallel()
 	s := newDispatchServer(t, true, false, "")
-	if len(s.order) != 1 || s.order[0] != v1.ALPNProtocol {
-		t.Fatalf("order = %v, want [%s]", s.order, v1.ALPNProtocol)
+	if len(s.order) != 1 || s.order[0] != quic.ALPNProtocol {
+		t.Fatalf("order = %v, want [%s]", s.order, quic.ALPNProtocol)
 	}
-	b := s.bindings[v1.ALPNProtocol]
-	if b.name != "v1" {
-		t.Errorf("binding name = %q, want v1", b.name)
+	b := s.bindings[quic.ALPNProtocol]
+	if b.name != "quic" {
+		t.Errorf("binding name = %q, want quic", b.name)
 	}
 	if got := s.Addr(); got != "" {
 		t.Errorf("Addr before Start = %q, want empty", got)
 	}
 	if b.sendCommand == nil {
-		t.Fatal("v1 binding sendCommand must be wired")
+		t.Fatal("quic binding sendCommand must be wired")
 	}
 	// 未知 agent：注册表直返 ErrAgentNotConnected（nil Commands 安全）。
 	if _, err := s.SendCommand(context.Background(), "ghost", &corepb.ControlCommand{CommandId: "c1"}); !errors.Is(err, protocol.ErrAgentNotConnected) {
@@ -98,7 +99,7 @@ func TestDispatchTableNTLSOnly(t *testing.T) {
 func TestDispatchTableDualOrder(t *testing.T) {
 	t.Parallel()
 	s := newDispatchServer(t, true, true, ntls.ModeTLCP)
-	want := []string{v1.ALPNProtocol, ntls.ALPNProtocol}
+	want := []string{quic.ALPNProtocol, ntls.ALPNProtocol}
 	if len(s.order) != 2 || s.order[0] != want[0] || s.order[1] != want[1] {
 		t.Fatalf("order = %v, want %v", s.order, want)
 	}
@@ -134,12 +135,12 @@ func TestCloseDispatchTable(t *testing.T) {
 	}
 }
 
-// TestImplementedVersionsEnum 验证版本集枚举：含 v1+ntls、顺序为注册序。
+// TestImplementedVersionsEnum 验证 binding 集枚举：含 quic+ntls、顺序为注册序。
 func TestImplementedVersionsEnum(t *testing.T) {
 	t.Parallel()
 	vs := ImplementedVersions()
-	if len(vs) != 2 || vs[0] != Version1 || vs[1] != VersionNTLS {
-		t.Fatalf("ImplementedVersions = %v, want [v1 ntls]", vs)
+	if len(vs) != 2 || vs[0] != VersionQUIC || vs[1] != VersionNTLS {
+		t.Fatalf("ImplementedVersions = %v, want [quic ntls]", vs)
 	}
 }
 

@@ -12,7 +12,8 @@ func TestParseVersion(t *testing.T) {
 		want    ProtocolVersion
 		wantErr bool
 	}{
-		{"v1", Version1, false},
+		{"quic", VersionQUIC, false},
+		{"v1", "", true}, // mbta/1 已除名（plan-quic-upgrade.md §7）
 		{"v2", "", true}, // A2：v2 已删除，现在返回 error
 		{"ntls", VersionNTLS, false},
 		{"", "", true},
