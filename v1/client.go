@@ -27,6 +27,7 @@ type ClientConfig struct {
 
 	Metrics      core.Metrics  // 可选：客户端可观测性指标（nil=NoOp）
 	DrainTimeout time.Duration // Close 时等待未终态 batch 的上限。0=默认(30s)
+	AckTimeout   time.Duration // 单批 RESULT 等待上限。0=默认(5min)；超时以 "timeout" 通知应用
 }
 
 // Client 是 v1 binding 的 MBTA 客户端：连接服务端并发送信号批次。
@@ -237,6 +238,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		Profile:      cfg.Profile,
 		Metrics:      cfg.Metrics,
 		DrainTimeout: cfg.DrainTimeout,
+		AckTimeout:   cfg.AckTimeout,
 	})
 	if err != nil {
 		return nil, err

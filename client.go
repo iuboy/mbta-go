@@ -23,6 +23,7 @@ type ClientOption func(*ClientConfig) error
 type Client struct {
 	cfg    ClientConfig
 	client versionedClient
+	closed bool // Close 后置位：State() 由此区分「从未连接」与「已关闭」（审查 P2-13）
 	mu     sync.RWMutex
 }
 
@@ -91,6 +92,11 @@ type ClientConfig struct {
 	// 默认（30s）。缩短可减小「发完即 Close」的等待窗口；未终态的 batch 会丢
 	// （调用方负责重发）。
 	DrainTimeout time.Duration
+
+	// AckTimeout 限制单批 RESULT 的等待时间（可选）。0=默认（5min）；超时以
+	// level="timeout" 的 ResultHandler 通知（批次结果未知，按 at-least-once 决定
+	// 是否重投）。高延迟链路调大、快速失败场景调小。
+	AckTimeout time.Duration
 
 	// 版本专属配置。
 	V1Creds   *v1.ClientCredentials
@@ -291,17 +297,23 @@ func (c *Client) Close() error {
 		err := c.client.Close()
 		// 置 nil 防止 use-after-close。
 		c.client = nil
+		c.closed = true
 		return err
 	}
+	c.closed = true
 	return nil
 }
 
 // State 返回当前连接状态（idle/handshaking/ready/closed，见 [core.State]）。
-// Close 后返回 idle。
+// Close 后返回 closed——此前返回 idle，无法区分「从未连接」与「已关闭」
+// （审查 P2-13）。
 func (c *Client) State() string {
 	c.mu.RLock()
 	defer c.mu.RUnlock()
 
+	if c.closed || c.client == nil && c.closed {
+		return core.StateClosed.String()
+	}
 	if c.client == nil {
 		return core.StateIdle.String()
 	}
@@ -402,6 +414,7 @@ func (c *Client) initV1Client() (versionedClient, error) {
 		Profile:      profile,
 		Metrics:      c.cfg.Metrics,
 		DrainTimeout: c.cfg.DrainTimeout,
+		AckTimeout:   c.cfg.AckTimeout,
 	}
 
 	client, err := v1.NewClient(cfg)
@@ -430,6 +443,7 @@ func (c *Client) initNTLSClient() (versionedClient, error) {
 		Profile:      profile,
 		Metrics:      c.cfg.Metrics,
 		DrainTimeout: c.cfg.DrainTimeout,
+		AckTimeout:   c.cfg.AckTimeout,
 	}
 	client, err := ntls.NewClient(cfg)
 	if err != nil {
@@ -566,6 +580,19 @@ func WithDrainTimeout(d time.Duration) ClientOption {
 			return core.NewError(core.ErrCodeConfig, "drain timeout must not be negative")
 		}
 		cc.DrainTimeout = d
+		return nil
+	}
+}
+
+// WithAckTimeout 设置单批 RESULT 的等待上限（可选，0=默认 5min）。超时以
+// level="timeout" 的 ResultHandler 通知（批次结果未知，按 at-least-once 决定是否
+// 重投）。credit 不受影响（返还权威在服务端 CREDIT）。
+func WithAckTimeout(d time.Duration) ClientOption {
+	return func(cc *ClientConfig) error {
+		if d < 0 {
+			return core.NewError(core.ErrCodeConfig, "ack timeout must not be negative")
+		}
+		cc.AckTimeout = d
 		return nil
 	}
 }

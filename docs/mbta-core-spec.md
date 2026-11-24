@@ -371,15 +371,41 @@ AD    = type(1B) ‖ flags(1B, 恒 0) ‖ lp(session_id) ‖ key_epoch(1B 固定
 | ciphertext | AEAD(压缩后的 Batch 编码) |
 | mac | 外层 HMAC，`dual_integrity` 能力协商启用时发送端填充：`HMAC(profileHash, DualMACKey, AD‖ciphertext)`，DualMACKey 由 psk_ck 追加 Expand（info=`"mbta/dual"`），不改 §2.3 split 布局。未启用时发送端 MUST 置空；接收端判定 fail-closed——「未启用却非空」「启用却为空」「校验失败」一律 `envelope_open_failed` |
 
-**Batch**（密文内）：
+**Batch**（密文内；双模型，由 encoding 选择——2026-11-24 批次 1）：
 
 | 字段 | 语义 |
 |---|---|
 | seq | MUST 与 Envelope.seq 一致（AD 绑定 Envelope.seq；不一致 = `batch_invalid`） |
-| correlation | 可选对账句柄；RESULT 原样回显；服务端不解释不存储 |
-| trace | 可选 TraceContext（`trace_context` 能力；校验规则 §11.3） |
-| events_count | 事件数（Raw 快速路径不解码即知；上限 10000） |
-| payload | SignalBatch 编码（codec 见 §8.4） |
+| correlation | 可选对账句柄；RESULT 原样回显；服务端不解释不存储。跨连接 at-least-once 收敛的约定幂等键（发送方重投携带恒定值，接收方按 (agent, correlation) 去重） |
+| trace | **旧模型**：可选 TraceContext（`trace_context` 能力；校验规则 §11.3）。批次 2 转 reserved |
+| events_count | **旧模型**：事件数（Raw 快速路径不解码即知；上限 10000）。批次 2 转 reserved |
+| payload | encoding 决定：SignalBatch 编码（旧模型，codec §8.4）或 OTLP Data 消息（直通，见 §4.3a） |
+| kind | **直通必填**：payload 承载的 OTLP 信号种类（LOGS/METRICS/TRACES/PROFILES，append-only）。旧模型 MUST 置零；「直通却零值」「旧模型却非零」= `batch_invalid` |
+| encoding | 零值 = 旧模型（批次 1 共存期缺省）；`OTLP_PROTOBUF`(=1) = 直通。未注册值 = `batch_invalid`；批次 2 删除旧模型后零值亦拒绝 |
+| signal_count | **直通**：payload 内记录/数据点/Span/Profile 条数，发送端填充；服务端按实际解码条数交叉核对（不一致 = `batch_invalid`；自报值不作数） |
+| profiles_dev_version | **直通且 kind=PROFILES 时 MUST ≥1**（OTLP Profiles development version，中继原样保留）；其余 kind MUST 置零 |
+
+**字段配对规则**：直通字段（kind/encoding/signal_count/profiles_dev_version）与
+旧模型字段（trace/events_count）不得混用——encoding 零值时直通字段 MUST 全零，
+反之亦然（违约 = `batch_invalid`）。字段号 10/11 预登记 reserved。
+
+### 4.3a OTLP 直通解码（规范性）
+
+payload 为 `PAYLOAD_ENCODING_OTLP_PROTOBUF` 时，由 kind 决定的 OTLP Data 消息
+（protobuf 编码）整体承载于 Batch.payload。服务端解码校验（逐级短路，全部
+`batch_invalid`）：
+
+1. encoding/kind 已注册且非零；dev_version 按 kind 配对（§4.3）；
+2. 解码嵌套深度受限（不得依赖解码库缺省值）；
+3. 实际记录数（LOGS=LogRecord / METRICS=数据点 / TRACES=Span / PROFILES=Profile）
+   ≤ 上限（缺省 10000）且与 signal_count 一致；
+4. 属性 **key** 长度与控制字符校验保留；属性**值**不限制形态
+   （OTLP v1.9.0 起接收端必须接受空值/bytes/异构数组/kvlist）；
+5. 未知字段 MUST 保留（Raw 供给路径可逐字节转发）。
+
+kind=PROFILES（Development 信号）只做结构计数与版本元数据校验，内容不解释。
+Envelope 层（压缩/加密/AD/尺寸上限）对两种模型完全一致。OTLP schema 的权威是
+opentelemetry-proto 对应版本；本规范不复制其字段定义。
 
 ### 4.4 seq 规则
 
@@ -622,6 +648,7 @@ Result{ ref_seq, level, code, detail, retry_hint_ms, correlation(echo) }
 | `datagram` | binding 提供不可靠通道，DGRAM 可用 |
 | `cbor` | SignalBatch payload 可用 CBOR 编码（§8.4） |
 | `control_commands` | 运维命令通道可用：协商选中后服务端可发 COMMAND（0x23），agent MUST 回 COMMAND_ACK（0x24）；未选中时服务端 MUST NOT 下发命令。注册表默认策略含此能力，facade 经 `WithCommandRegistry` 启用注册面 |
+| `profiles` | 允许直通 Batch 承载 OTLP Profiles 信号（Development）。默认关闭：注册进 KnownCaps（客户端可合法宣告），但不在 DefaultServerPolicy——服务端以策略显式加入才协商启用 |
 | `dual_integrity` | Envelope 追加外层 HMAC（Envelope.mac，§4.3）：`HMAC(profileHash, DualMACKey, AD‖ciphertext)`，DualMACKey 由 psk_ck 追加 Expand（info=`"mbta/dual"`，长度 HMACKeyLen），**不改 §2.3 split 布局**。默认关闭：注册进 KnownCaps（客户端可合法宣告），但 DefaultServerPolicy.SupportedCapabilities 不含——服务端以策略显式加入才协商启用。启用是连接级整体开关：双方由 selected_capabilities 对称驱动派生与 Seal/Open；任一侧判定不对称（mac 非空但未启用 / 启用但 mac 空 / 校验失败）= `envelope_open_failed`（fail-closed） |
 | `zstd_dict` | 服务端静态 zstd 字典下发：协商选中时服务端在 HELLO_ACK 之后立即发 DICT 帧（0x22，`ZstdDict{dict_id, dict}`），客户端激活后可逐帧选用 `COMPRESSION_ZSTD_DICT`（§8.4）。边界（r3 裁决，修订 §12.5 原案）：字典内容**不入 transcript**——HELLO_ACK 的 finished 已签发后无法追加入链；字典经传输层 AEAD（TLS/TLCP）通道保护，被篡改最坏导致解压失败（fail-closed），无安全降级。服务端未配置字典时 MUST NOT 选中该能力（即使 SupportedCapabilities 含它）；字典尺寸有界（≤ 1MB）；解压上限规则（§12）同样适用于字典模式 |
 
@@ -852,11 +879,20 @@ correlation 幂等。
 | 压缩 | capability 逐算法协商 | 不协商：收端全算法支持（含 ZSTD_DICT 字典变体），发送端逐帧自选 |
 | 能力面 | 大 registry（投递/通道/帧/算法） | 精简五项：trace_context / datagram / cbor / dual_integrity / zstd_dict（后两项默认关闭） |
 
-## 附录 B：OTLP 映射（简表）
+## 附录 B：OTLP 承载（双模型）
 
-数据模型沿用 SignalBatch（`proto/signal.proto`）：`Resource` + `InstrumentationScope` + 统一 SignalRecord 外壳。
+MBTA 承载 OTLP 遥测有两种模型（Batch.encoding 选择，§4.3）：
 
-| MBTA | OTLP |
+- **直通（规范性，推荐）**：Batch.payload 即 OTLP Data 消息
+  （LogsData/MetricsData/TracesData/ProfilesData）的 protobuf 编码，schema 权威 =
+  opentelemetry-proto 对应版本。OTLP 能表达的内容经 MBTA 传输后完整还原（含接收端
+  未认识的字段），OTLP/OTEP 演进时 MBTA 不改 wire。Profiles 为 Development 信号，
+  靠 Batch.profiles_dev_version 标识 schema 版本（中继 MUST 原样保留）。
+- **旧模型（批次 1 共存期保留，批次 2 删除）**：SignalBatch 平行模型
+  （`proto/signal.proto`）：Resource + InstrumentationScope + 统一 SignalRecord
+  外壳，映射简表如下（历史参考；直通后无映射损失，本表不再演进）。
+
+| MBTA（旧模型） | OTLP |
 |---|---|
 | `SignalBatch.resource` | Resource |
 | `SignalBatch.scope` | InstrumentationScope |
@@ -871,3 +907,14 @@ correlation 幂等。
 | `Batch.trace`（trace_context 能力） | W3C traceparent/tracestate 传播 |
 
 帧、握手、Envelope、RESULT/CREDIT、credit 账本、去重状态属 MBTA 传输控制语义，不映射为 OTLP 数据模型字段。RESULT 码注册表数值稳定，可直作 exporter 侧 metrics label。
+
+### B.1 约定属性（直通模型）
+
+OTLP 属性承载以下跨实现约定（属性可选；下游按需读取，缺失时的回退行为见各条）：
+
+| 属性键 | 语义 | 缺失时 |
+|---|---|---|
+| `event_id` | 发送方事件标识（幂等键）。下游存储以 (agent, event_id) 做行级幂等去重 | 最终 sink 自生成标识，放弃跨副本幂等 |
+| `w3c.tracestate` | W3C tracestate 透传（OTLP 日志/指标信号无原生 tracestate 字段；Span 用其原生 `trace_state`） | 视为无 tracestate |
+
+属性键为本规范的保留约定：下游实现不得将其用于其他语义；MBTA 校验不要求其存在。

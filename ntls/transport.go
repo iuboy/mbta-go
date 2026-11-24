@@ -146,6 +146,7 @@ type ClientConfig struct {
 
 	Metrics      core.Metrics  // 可选：客户端可观测性指标（nil=NoOp）
 	DrainTimeout time.Duration // Close 时等待未终态 batch 的上限。0=默认(30s)
+	AckTimeout   time.Duration // 单批 RESULT 等待上限。0=默认(5min)；超时以 "timeout" 通知应用
 }
 
 // --- TLCP 配置构建 ---

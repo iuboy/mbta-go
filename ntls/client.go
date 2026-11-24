@@ -163,6 +163,7 @@ func NewClient(cfg ClientConfig) (*Client, error) {
 		Profile:      cfg.Profile,
 		Metrics:      cfg.Metrics,
 		DrainTimeout: cfg.DrainTimeout,
+		AckTimeout:   cfg.AckTimeout,
 	})
 	if err != nil {
 		return nil, err

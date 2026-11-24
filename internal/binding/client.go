@@ -21,6 +21,10 @@ type ClientCoreConfig struct {
 	Profile      corepb.Profile
 	Metrics      core.Metrics
 	DrainTimeout time.Duration
+	// AckTimeout 是单批 RESULT 等待上限（0 = 5min 缺省；超时以 level="timeout"
+	// 通知应用，不回补 credit）。此前硬编码 5min 不可配（审查 P2-10）——
+	// 高延迟链路调大、快速失败场景调小。
+	AckTimeout time.Duration
 }
 
 // NewClientCore 校验必填字段并构造 CoreClient。
@@ -45,6 +49,7 @@ func NewClientCore(cfg ClientCoreConfig) (*protocol.CoreClient, error) {
 		Profile:      cfg.Profile,
 		Metrics:      cfg.Metrics,
 		DrainTimeout: cfg.DrainTimeout,
+		AckTimeout:   cfg.AckTimeout,
 	})
 	cc.SetReadControlLoop(cc.ReadControlLoop)
 	return cc, nil

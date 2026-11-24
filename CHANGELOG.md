@@ -21,6 +21,18 @@ v0.1.0–v0.7.0 标签已从仓库（本地与 GitHub）移除，其变更条目
 
 ## [Unreleased]
 
+### 新特性（2026-11-24 第三批：spec 批次 1 修订 + P2 配置面）
+
+- **spec 批次 1 修订补完**：§4.3 Batch 字段表双模型化（kind/encoding/signal_count/
+  profiles_dev_version + 配对规则）、新增 §4.3a「OTLP 直通解码」规范性清单、
+  §8.2 能力表注册 `profiles`、附录 B 改为「OTLP 承载（双模型）」规范性声明
+  （直通推荐 + 旧模型历史表）并新增 B.1 约定属性（`event_id` 幂等键、
+  `w3c.tracestate` 透传——裁决 1/2 落文）。
+- **`WithAckTimeout(d)` 客户端选项**（审查 P2-10）：单批 RESULT 等待上限可配
+  （此前硬编码 5min），binding（v1/ntls ClientConfig）与 facade 三面透传。
+- **facade `Client.State()` Close 后返回 `closed`**（审查 P2-13）——此前返回
+  idle，无法区分「从未连接」与「已关闭」。
+
 ### 新特性（2026-11-24：OTLP 直通批次 1——与旧模型共存）
 
 - **Batch OTLP 直通（wire 零破坏，纯加法）**：`proto/control.proto` 新增
