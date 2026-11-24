@@ -22,9 +22,10 @@ type ProtocolVersion string
 
 // binding 标识，用于 [NewClient] 的分派。
 const (
-	// VersionQUIC 是 QUIC binding（mbta/2，RFC 8998 国密传输）。mbta/1（TLS 1.3
-	// 传输）已除名（plan-quic-upgrade.md §7）。
+	// VersionQUIC 是 QUIC binding mbta/2 分支（RFC 8998 国密传输，主力）。
 	VersionQUIC ProtocolVersion = "quic"
+	// VersionV1 是 QUIC binding mbta/1 分支（TLS 1.3 传输，保留分支）。
+	VersionV1   ProtocolVersion = "v1"
 	VersionNTLS ProtocolVersion = "ntls"
 )
 
@@ -32,7 +33,7 @@ const (
 // ntls）。这是"支持哪些 binding"的唯一权威：ParseVersion 的合法集与 server
 // facade 的 binding 注册集都以此为准——新增 binding 时在此追加一项。
 func ImplementedVersions() []ProtocolVersion {
-	return []ProtocolVersion{VersionQUIC, VersionNTLS}
+	return []ProtocolVersion{VersionQUIC, VersionV1, VersionNTLS}
 }
 
 // ParseVersion 把字符串解析为 ProtocolVersion。用于从配置文件/环境变量读取的场景

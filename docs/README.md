@@ -39,8 +39,8 @@
 |------|------|------|------|------|
 | `mbta/1` | QUIC | TLS 1.3 | （quic-binding 待编写） | ⚠️ 已裁决除名（plan-quic-upgrade.md §7）——实施前 `v1/` 现状仍为 mbta/1 |
 | `mbta/2` | QUIC | RFC 8998 | （quic-binding 待编写） | 🔲 已裁决为 QUIC 唯一 ALPN（§7，阻塞项 = fork 独立模块化） |
-| `mbta-tls/1` | TCP | TLS 1.3 | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`，`Mode: ModeTLS13`） |
-| `mbta-ntls/1` | TCP | TLCP | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`） |
+| `mbta-tls/1` | TCP | TLS 1.3 | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`，`Mode: ModeTLS13`；保留分支） |
+| `mbta-ntls/1` | TCP | TLCP | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`，主力分支） |
 | `mbta-wt/1` | WebTransport | TLS 1.3 | — | 🔲 预留（r3 未定义） |
 
 ## r3 实现状态（2026-08）
@@ -54,7 +54,7 @@
 | `internal/protocol` | CoreHandler/CoreClient（握手、RESULT/CREDIT、sink 队列、reaper、去重准入） |
 | `internal/conformance` | 传输无关 conformance（帧/密钥日程/握手/credit/去重/envelope/sink/close） |
 | `internal/binding` | v1 + ntls 共享外壳（accept 循环、handler 配置、客户端握手编排） |
-| `quic` | QUIC binding（`mbta/2`，RFC 8998 国密传输；`mbta/1` 除名后原地迁移） |
+| `quic` | QUIC binding（`mbta/1` TLS 1.3 + `mbta/2` RFC 8998 两加密学分支，凭证二选一） |
 | `ntls` | TCP binding（`mbta-ntls/1` TLCP、`mbta-tls/1` TLS1.3） |
 
 ### 已知实现差距（相对设计记录，见 core spec 对照）

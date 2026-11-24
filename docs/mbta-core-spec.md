@@ -16,8 +16,15 @@ MBTA 是 Agent → Server 的单向遥测信号传输协议，数据模型对齐
 r3 是**直接在 v1 代码库上的原地破坏性重构**，不引入新的线上版本号：
 
 - ALPN 治理：r2→r3 曾保持不变（`mbta/1`/`mbta-ntls/1`/`mbta-tls/1`）；
-  **2026-11-24 起 `mbta/1` 除名**，QUIC binding 原地迁移恒 `mbta/2`
-  （QUIC+RFC 8998 国密，docs/plan-quic-upgrade.md §7）。TCP 系两 ALPN 不变。
+  2026-11-24 起确立**三个加密学版本分支**并存（维护者裁决，非兼容结构——
+  面向不同密码学部署）：
+
+  | 分支 | ALPN | 传输 | 传输层密码 | 维护层级 |
+  |---|---|---|---|---|
+  | 国密 QUIC | `mbta/2` | QUIC | RFC 8998（SM2/SM4-GCM/SM3） | **主力** |
+  | 标准 QUIC | `mbta/1` | QUIC | TLS 1.3（X25519/AES-GCM/SHA256） | **主力** |
+  | 国密 TCP | `mbta-ntls/1` | TCP | TLCP（GB/T 38636，双 SM2 证书） | **主力** |
+  | 标准 TCP | `mbta-tls/1` | TCP | TLS 1.3 | 保留（随 ntls binding 维护） |
 - 帧内**没有**任何版本域（无 magic、无 version 字节）。版本是连接属性，唯一来源是 ALPN + 握手 transcript 绑定（§3）。
 - 无生产部署，故无兼容负担；v1(r2) 的线上格式与本文档不兼容（差异摘要见附录 A）。设计过程与审查裁决记录见 [v2-design.md](./v2-design.md)（r3 设计与审查记录）。
 
@@ -712,16 +719,24 @@ Multiplexing / Close / RemoteAddr
 
 每个 binding 文档 MUST 定义：ALPN 与密码轴；握手映射（TLS/TLCP 完成后才开始 HELLO）；control/data 到传输多路复用单元的映射；不可靠通道有无及降级行为；拆包/粘包/短读/半开防护（字节流类）；写侧串行化；保活方式；pre-auth 策略取值；与 core 的差异边界（无偏离须显式声明）。binding 文档与 core 冲突时以 core 为准。
 
-### 9.5 QUIC binding 与 RFC 8998
+### 9.5 QUIC binding 的加密学分支
 
-QUIC binding（`mbta/2`）的传输层**恒** RFC 8998 国密套件（SM2 证书 +
-SM4-GCM/SM3 握手；mbta/1 = TLS 1.3 传输已除名，docs/plan-quic-upgrade.md §7）。
-应用层仍按 HELLO.profile 的密码组合执行——传输层与应用层密码正交（§2.1），
-互不约束；profile 由部署显式选择，binding 不施加默认。TLS 层会话票据（PSK 恢复）
-与 0-RTT 恒关闭（§12.4）。
+QUIC binding 承载两个加密学版本分支（每 UDP 监听恒单分支——GM 是 CryptoSetup
+级开关，ALPN 在握手内协商，无法按连接选族；docs/plan-quic-upgrade.md §7）：
 
-binding 专项约束：传输层证书 MUST 为 SM2 证书（非 SM2 公钥构造期拒绝）；传输层
-不支持 mTLS（客户端证书）——客户端认证由 MBTA 应用层 token_proof 承担（§3.2）。
+- **`mbta/2`（主力）**：RFC 8998 国密——SM2 证书 + SM4-GCM/SM3 握手；
+- **`mbta/1`（主力）**：TLS 1.3——标准密码（X25519/AES-GCM/SHA256），支持 mTLS
+  （CAFile/ClientAuth）。
+
+分支由配置凭证二选一表达（`TransportServerConfig.TLSCredentials` → mbta/1、
+`.GMCredentials` → mbta/2；双填/缺填构造期报错），ALPN 随分支确定。应用层仍按
+HELLO.profile 的密码组合执行——传输层与应用层密码正交（§2.1），互不约束；
+profile 由部署显式选择，binding 不施加默认。TLS 层会话票据（PSK 恢复）与 0-RTT
+恒关闭（§12.4）。
+
+分支专项约束：**mbta/2**——传输层证书 MUST 为 SM2（非 SM2 公钥构造期拒绝），
+不支持 mTLS（客户端认证由 MBTA token_proof 承担，§3.2）；**mbta/1**——TLS 1.3
+最低版本（MinVersion=TLS 1.3），mTLS 可选启用。
 
 ---
 

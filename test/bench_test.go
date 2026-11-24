@@ -110,8 +110,8 @@ type rawClient struct {
 // （single-use Transport 不关调用方 PacketConn——泄漏史见 mbtaquic.Conn 注释）。
 func dialRawQUIC(ctx context.Context, addr, agentID, token string) (*rawClient, error) {
 	conn, err := mbtaquic.Dial(ctx, mbtaquic.TransportClientConfig{
-		Server:      addr,
-		Credentials: &mbtaquic.ClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试环境跳过证书校验
+		Server:        addr,
+		GMCredentials: &mbtaquic.GMClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试环境跳过证书校验
 	})
 	if err != nil {
 		return nil, err
@@ -272,7 +272,7 @@ func benchFacadeClient(tb testing.TB, addr string) *mbtago.Client {
 		mbtago.WithServer(addr),
 		mbtago.WithAgent("bench-agent", "bench-tok"),
 		mbtago.WithVersion(mbtago.VersionQUIC),
-		mbtago.WithQUICCredentials(mbtaquic.ClientCredentials{InsecureSkipVerify: true}),
+		mbtago.WithQUICCredentials(mbtaquic.GMClientCredentials{InsecureSkipVerify: true}),
 		mbtago.WithClientProfile(corepb.Profile_PROFILE_INTL),
 		mbtago.WithDrainTimeout(5*time.Second),
 	)

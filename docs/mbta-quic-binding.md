@@ -1,31 +1,35 @@
-# MBTA QUIC Binding 规范（`mbta/2`）
+# MBTA QUIC Binding 规范（`mbta/1` + `mbta/2`）
 
 本文件是 QUIC binding 的 binding 级规范，覆盖 core spec §9.4 要求的八项。与
 core spec 冲突时以 core spec 为准。参考实现：仓库根 `quic/` 包；协议逻辑零拷贝
 地复用 `internal/protocol`（CoreClient/CoreHandler，传输无关 conformance 全覆盖）。
 
-**ALPN 治理**：`mbta/1`（QUIC + TLS 1.3）已于 2026-11-24 除名——QUIC binding
-原地迁移恒 `mbta/2`（docs/plan-quic-upgrade.md §7）。本文件描述的就是迁移后的
-形态；mbta/1 的行为面不再有文档义务。
+**ALPN 治理**：QUIC binding 承载两个加密学版本分支（维护者 2026-11-24 裁决，
+docs/plan-quic-upgrade.md §7.4）：`mbta/1`（TLS 1.3，保留分支）与 `mbta/2`
+（RFC 8998 国密，主力分支）。分支由配置凭证二选一表达，每监听恒单分支。
 
 ## 1. ALPN 与密码轴
 
-- **ALPN**：恒 `mbta/2`（`quic.ALPNProtocol`）。RFC 9001 §8.1 强制 QUIC 协商
-  ALPN，双侧构造期校验非空。
-- **密码轴**：传输层恒 **RFC 8998**（TLS 1.3 国密）——SM2 证书 + SM4-GCM 批量
-  加密 + SM3 HKDF，握手引擎 = pollux-go `tls13gm`，包保护 = quic-go fork 的
-  `GMCryptoSetup`（`github.com/quic-go/quic-go`，经 go.mod 目录 replace 解析，
-  见 CONTRIBUTING 开发环境）。QUIC Initial 密钥按 RFC 9001 §5.2 以 v1 salt
-  派生（非 v1 版本 QUIC 拒连，fork 构造期断言）。
-- **证书**：服务端 MUST 持 SM2 证书（非 SM2 公钥在 `Listen`/`Dial` 构造期
-  fail-closed 拒绝，`quic.loadServerCert`）。**不支持 mTLS**（客户端证书）——
-  GM 握手层无此能力，客户端认证由 MBTA 应用层 token_proof 承担（core spec §3.2）。
-- **正交性**（core spec §9.5）：传输层国密与应用层 `HELLO.profile`（intl/gm）
-  独立——QUIC binding 上两种 profile 都合法，profile MUST 显式配置，binding
-  不设默认（零值构造期报错）。
-- **TLS 层会话票据**：服务端签发 NewSessionTicket（fork 握手流程强制），
-  TEK = 16 字节 SM4 密钥、1 小时轮换（`quic.ticketTEKs`）。票据对 MBTA 语义
-  **惰性**：本库客户端不缓存 PSK、0-RTT 恒关（`Allow0RTT=false` +
+- **ALPN**：随分支确定——`ALPNMbta1 = "mbta/1"`（TLS 分支）、`ALPNMbta2 =
+  "mbta/2"`（GM 分支）。RFC 9001 §8.1 强制 QUIC 协商 ALPN，双侧构造期校验非空。
+- **分支选择**：`TransportServerConfig`/`TransportClientConfig` 的
+  `TLSCredentials`（→ mbta/1）与 `GMCredentials`（→ mbta/2）二选一；双填/缺填
+  在 `Listen`/`Dial` 构造期 fail-fast（`branchSelect`）。
+- **mbta/2（RFC 8998 国密，主力）**：SM2 证书 + SM4-GCM 批量加密 + SM3 HKDF，
+  握手引擎 = pollux-go `tls13gm`，包保护 = quic-go fork 的 `GMCryptoSetup`
+  （`github.com/quic-go/quic-go`，经 go.mod 目录 replace 解析，见 CONTRIBUTING
+  开发环境）。QUIC Initial 密钥按 RFC 9001 §5.2 以 v1 salt 派生（非 v1 版本
+  QUIC 拒连，fork 构造期断言）。证书 MUST 为 SM2（非 SM2 公钥构造期拒绝，
+  `quic.loadServerCert`）。**不支持 mTLS**——客户端认证由 MBTA 应用层
+  token_proof 承担（core spec §3.2）。
+- **mbta/1（TLS 1.3，保留分支）**：标准密码（X25519/AES-GCM/SHA256），
+  `MinVersion = TLS 1.3`；支持 mTLS（`CAFile`/`ClientAuth`）。
+- **正交性**（core spec §9.5）：传输层密码与应用层 `HELLO.profile`（intl/gm）
+  独立——两分支上两种 profile 都合法，profile MUST 显式配置，binding 不设默认
+  （零值构造期报错）。
+- **TLS 层会话票据（仅 mbta/2）**：服务端签发 NewSessionTicket（fork 握手流程
+  强制），TEK = 16 字节 SM4 密钥、1 小时轮换（`quic.ticketTEKs`）。票据对 MBTA
+  语义**惰性**：本库客户端不缓存 PSK、0-RTT 恒关（`Allow0RTT=false` +
   `AllowEarlyData=false`，spec §12.4）。外部 GM 客户端若消费票据做 PSK 恢复，
   恢复的只是 TLS 握手——MBTA HELLO 认证与密钥日程仍全量执行。
 

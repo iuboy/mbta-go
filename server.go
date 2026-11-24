@@ -30,7 +30,8 @@ type ServerOption func(*ServerConfig) error
 // facade 分派面零改动。
 type Server struct {
 	cfg        *ServerConfig
-	quicServer *quic.Server
+	v1Server   *quic.Server // mbta/1 分支
+	quicServer *quic.Server // mbta/2 分支
 	ntlsServer *ntls.Server
 	// bindings 是 ALPN → binding 注册表（分派表）。quicServer/ntlsServer
 	// 字段保留供诊断/测试直读子服务器 Config；生命周期与命令分派一律走
@@ -72,7 +73,8 @@ func (s *Server) registerBinding(b binding) {
 // 版本专属设置仅作用于对应版本。
 type ServerConfig struct {
 	// 版本开关。
-	EnableV1   bool
+	EnableV1   bool // mbta/1 分支监听（WithV1 启用）
+	EnableQUIC bool // mbta/2 分支监听（WithQUIC 启用）
 	EnableNTLS bool
 
 	// 共享配置（所有版本）。
@@ -91,7 +93,8 @@ type ServerConfig struct {
 	// facade 不再按 binding 推断默认（plan-quic-upgrade.md §7-4）。
 	Profile corepb.Profile
 
-	// binding 专属配置。
+	// binding 专属配置（V1QUIC = mbta/1 分支；QUIC = mbta/2 分支）。
+	V1QUIC  quic.TransportServerConfig
 	QUIC    quic.TransportServerConfig
 	NTLSCfg ntls.ServerConfig
 
@@ -118,7 +121,8 @@ type ServerConfig struct {
 func NewServer(opts ...ServerOption) (*Server, error) {
 	cfg := &ServerConfig{
 		// 默认值
-		EnableV1: true, // 兼容旧用法，默认启用 v1
+		// 三分支默认全关：监听面由 WithV1/WithQUIC/WithNTLS 显式启用
+		// （加密学分支是部署选择，不再有隐式默认监听）。
 	}
 
 	for _, opt := range opts {
@@ -128,7 +132,7 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	}
 
 	// 至少启用一个版本
-	if !cfg.EnableV1 && !cfg.EnableNTLS {
+	if !cfg.EnableV1 && !cfg.EnableQUIC && !cfg.EnableNTLS {
 		return nil, core.NewError(core.ErrCodeConfig, "at least one version must be enabled")
 	}
 	// Auth/SinkHandler 非空校验在 facade fail-fast，避免错误延迟到 Start() 才暴露。
@@ -139,12 +143,15 @@ func NewServer(opts ...ServerOption) (*Server, error) {
 	if cfg.SinkHandler == nil {
 		return nil, core.NewError(core.ErrCodeConfig, "SinkHandler is required")
 	}
-	// EnableQUIC 默认开启且 QUIC.Address 必填：仅想启用 NTLS 的用户若忘记
-	// WithoutQUIC()，此前要到 Start() 才报出一条指向从未配置的 QUIC 的地址错误——
-	// 构造期 fail-fast 并提示关闭路径（同文件自述的 fail-fast 原则）。
-	if cfg.EnableV1 && cfg.QUIC.Address == "" {
+	// 各分支启用即必填地址：忘配地址此前要到 Start() 才报错——构造期
+	// fail-fast（同文件自述的 fail-fast 原则）。
+	if cfg.EnableV1 && cfg.V1QUIC.Address == "" {
 		return nil, core.NewError(core.ErrCodeConfig,
-			"EnableQUIC (default on) requires QUIC.Address; configure it or disable QUIC via the WithoutQUIC option")
+			"EnableV1 requires V1QUIC.Address; configure it or drop the WithV1 option")
+	}
+	if cfg.EnableQUIC && cfg.QUIC.Address == "" {
+		return nil, core.NewError(core.ErrCodeConfig,
+			"EnableQUIC requires QUIC.Address; configure it or drop the WithQUIC option")
 	}
 
 	return &Server{cfg: cfg}, nil
@@ -165,10 +172,17 @@ func (s *Server) Start(ctx context.Context) error {
 
 	// init 在锁内完成，与 Close 的锁内读同步（避免 data race）。
 	if s.cfg.EnableV1 {
+		if err := s.initV1Server(); err != nil {
+			s.started = false
+			s.mu.Unlock()
+			return core.WrapError(core.ErrCodeConfig, "init v1 (mbta/1)", err)
+		}
+	}
+	if s.cfg.EnableQUIC {
 		if err := s.initQUICServer(); err != nil {
 			s.started = false
 			s.mu.Unlock()
-			return core.WrapError(core.ErrCodeConfig, "init v1", err)
+			return core.WrapError(core.ErrCodeConfig, "init quic (mbta/2)", err)
 		}
 	}
 	if s.cfg.EnableNTLS {
@@ -304,6 +318,38 @@ func withZstdDict(p core.ServerPolicy, dictID uint32, dict []byte) core.ServerPo
 	return p
 }
 
+// initV1Server 构造 QUIC binding mbta/1 分支（TLS 1.3）子服务器（仅赋值字段，
+// 不启动；须在锁内调用）。
+func (s *Server) initV1Server() error {
+	// profile MUST 显式（WithProfile）——默认映射已废止（plan §7-4）。
+	if err := requireProfile(s.cfg.Profile); err != nil {
+		return err
+	}
+	cfg := quic.ServerConfig{
+		Transport:          s.cfg.V1QUIC,
+		Auth:               s.cfg.Auth,
+		Policy:             withZstdDict(derivePolicy(s.cfg.Policy, s.cfg.Profile), s.cfg.ZstdDictID, s.cfg.ZstdDict),
+		Metrics:            s.cfg.Metrics,
+		RedirectChecker:    s.cfg.RedirectChecker,
+		OnSession:          s.cfg.OnSession,
+		SinkOpts:           s.cfg.SinkOpts,
+		SinkHandler:        s.cfg.SinkHandler,
+		SinkDeadline:       s.cfg.SinkDeadline,
+		MaxConcurrentConns: s.cfg.MaxConcurrentConns,
+		SinkQueueSize:      s.cfg.SinkQueueSize,
+		SinkQueueMaxBytes:  s.cfg.SinkQueueMaxBytes,
+		Epochs:             s.epochs, // facade 双监听共享（同 agent 跨 binding 纪元单调）
+		Commands:           s.cfg.Commands,
+	}
+
+	v1srv, err := quic.NewServer(cfg)
+	if err != nil {
+		return err // quic.NewServer 已 wrap ErrCodeConfig + 具体字段，无需再包一层
+	}
+	s.v1Server = v1srv
+	return nil
+}
+
 // initQUICServer 构造 QUIC 子服务器（仅赋值字段，不启动；须在锁内调用）。
 func (s *Server) initQUICServer() error {
 	// profile MUST 显式（WithProfile）——默认映射已废止（plan-quic-upgrade.md §7-4）。
@@ -340,11 +386,26 @@ func (s *Server) initQUICServer() error {
 func (s *Server) registerBindings() {
 	s.bindings = nil
 	s.order = nil
+	if s.v1Server != nil {
+		v1srv := s.v1Server
+		s.registerBinding(binding{
+			name:  "v1",
+			alpn:  quic.ALPNMbta1,
+			start: func(ctx context.Context) error { return v1srv.Start(ctx) },
+			close: func() error { return v1srv.Close() },
+			addr:  func() string { return v1srv.Addr() },
+			// quic.Server.SendCommand 委托共享注册表（nil 注册表安全返回
+			// ErrAgentNotConnected），与字段硬编码时代的分派路径恒等。
+			sendCommand: func(ctx context.Context, agentID string, cmd *corepb.ControlCommand) (*corepb.ControlCommandAck, error) {
+				return v1srv.SendCommand(ctx, agentID, cmd)
+			},
+		})
+	}
 	if s.quicServer != nil {
 		qsrv := s.quicServer
 		s.registerBinding(binding{
 			name:  "quic",
-			alpn:  quic.ALPNProtocol,
+			alpn:  quic.ALPNMbta2,
 			start: func(ctx context.Context) error { return qsrv.Start(ctx) },
 			close: func() error { return qsrv.Close() },
 			addr:  func() string { return qsrv.Addr() },
@@ -408,7 +469,7 @@ func (s *Server) initNTLSServer() error {
 
 // —— 服务端选项（函数式选项模式）——
 
-// WithoutQUIC 禁用 QUIC binding（mbta/2）。QUIC 默认启用（兼容旧用法）；
+// WithoutQUIC 禁用 mbta/2 分支监听（分支默认全关，此选项保留为声明式用法；
 // 仅需 NTLS 时用本选项关闭，避免意外拉起 v1 listener。
 func WithoutQUIC() ServerOption {
 	return func(sc *ServerConfig) error {
@@ -428,9 +489,18 @@ func WithProfile(p corepb.Profile) ServerOption {
 }
 
 // WithQUIC 启用 QUIC binding（mbta/2，RFC 8998）并指定配置。
-func WithQUIC(cfg quic.TransportServerConfig) ServerOption {
+// WithV1 启用 mbta/1 分支监听（QUIC + TLS 1.3，保留分支）。
+func WithV1(cfg quic.TransportServerConfig) ServerOption {
 	return func(sc *ServerConfig) error {
 		sc.EnableV1 = true
+		sc.V1QUIC = cfg
+		return nil
+	}
+}
+
+func WithQUIC(cfg quic.TransportServerConfig) ServerOption {
+	return func(sc *ServerConfig) error {
+		sc.EnableQUIC = true
 		sc.QUIC = cfg
 		return nil
 	}

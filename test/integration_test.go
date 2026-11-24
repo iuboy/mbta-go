@@ -192,13 +192,73 @@ func v1ServerOpts(tok, agentID string) []mbtago.ServerOption {
 	return []mbtago.ServerOption{
 		mbtago.WithQUIC(quic.TransportServerConfig{
 			Address: "127.0.0.1:0",
-			Credentials: &quic.ServerCredentials{
+			GMCredentials: &quic.GMServerCredentials{
 				CertFile: "data/ntls/sm2_sign_cert.pem",
 				KeyFile:  "data/ntls/sm2_sign_key.pem",
 			},
 		}),
 		mbtago.WithProfile(corepb.Profile_PROFILE_INTL),
 		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{tok: agentID})),
+	}
+}
+
+// mbta1ServerOpts 组装 mbta/1 分支（QUIC + TLS 1.3）server 的公共配置
+// （ECDSA 证书在 test/data/certificates/，make gen-certs 生成）。
+func mbta1ServerOpts(tok, agentID string) []mbtago.ServerOption {
+	return []mbtago.ServerOption{
+		mbtago.WithV1(quic.TransportServerConfig{
+			Address: "127.0.0.1:0",
+			TLSCredentials: &quic.TLSServerCredentials{
+				CertFile: "data/certificates/server.crt",
+				KeyFile:  "data/certificates/server.key",
+			},
+		}),
+		mbtago.WithProfile(corepb.Profile_PROFILE_INTL),
+		mbtago.WithAuth(core.NewStaticTokenValidator(map[string]string{tok: agentID})),
+	}
+}
+
+// newMbta1Client 构造一个连接 addr 的 mbta/1 分支客户端（InsecureSkipVerify，
+// 测试环境）。
+func newMbta1Client(t *testing.T, addr, agentID, token string) *mbtago.Client {
+	t.Helper()
+	c, err := mbtago.NewClient(
+		mbtago.WithServer(addr),
+		mbtago.WithAgent(agentID, token),
+		mbtago.WithVersion(mbtago.VersionV1),
+		mbtago.WithV1Credentials(quic.TLSClientCredentials{InsecureSkipVerify: true}),
+		mbtago.WithClientProfile(corepb.Profile_PROFILE_INTL),
+		mbtago.WithDrainTimeout(5*time.Second),
+	)
+	if err != nil {
+		t.Fatalf("NewClient: %v", err)
+	}
+	return c
+}
+
+// TestIntegration_Mbta1_TLSBranch e2e 回归：mbta/1 分支（QUIC + TLS 1.3，
+// 保留分支）完整链路——连接、发送、accepted 回执（分支恢复不破坏链路）。
+func TestIntegration_Mbta1_TLSBranch(t *testing.T) {
+	sink := &batchRecorder{}
+	tok, agentID := randToken(), randAgentID()
+	srv := startServer(t, append(mbta1ServerOpts(tok, agentID),
+		mbtago.WithSink(core.SinkOptions{}, sink.handler))...)
+
+	client := newMbta1Client(t, srv.Addr(), agentID, tok)
+	results := newResultCollector()
+	client.SetResultHandler(results.handler)
+	if err := client.Connect(context.Background()); err != nil {
+		t.Fatalf("Connect: %v", err)
+	}
+	defer client.Close()
+
+	seq, err := client.SendLogs(context.Background(), smallBatch(1, 64))
+	if err != nil {
+		t.Fatalf("SendLogs: %v", err)
+	}
+	results.waitLevel(t, seq, corepb.ResultLevel_RESULT_LEVEL_ACCEPTED.String(), 5*time.Second)
+	if !sink.waitCount(1, 5*time.Second) {
+		t.Fatalf("sink count = %d, want 1", sink.count.Load())
 	}
 }
 
@@ -209,7 +269,7 @@ func newV1Client(t *testing.T, addr, agentID, token string) *mbtago.Client {
 		mbtago.WithServer(addr),
 		mbtago.WithAgent(agentID, token),
 		mbtago.WithVersion(mbtago.VersionQUIC),
-		mbtago.WithQUICCredentials(quic.ClientCredentials{InsecureSkipVerify: true}),
+		mbtago.WithQUICCredentials(quic.GMClientCredentials{InsecureSkipVerify: true}),
 		mbtago.WithClientProfile(corepb.Profile_PROFILE_INTL),
 		mbtago.WithDrainTimeout(5*time.Second),
 	)

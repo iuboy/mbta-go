@@ -212,6 +212,30 @@ GOWORK=off go test -run '^$' \
 **砍掉的兼容结构（相对前两版）**：v1 恒 upstream、v2/ 镜像包、双栈并存、纯度
 断言、双族 knob、双监听并存、可变参多监听、两族矩阵、按 binding 推断默认 profile。
 
+### 7.4 裁决终版（2026-11-24，维护者）：三加密学版本分支并存
+
+> 维护者再裁决，替代 §7.3 的「mbta/1 除名」：恢复 `mbta/1` 作为第二 ALPN。
+> **定性：这不是兼容结构**——三个分支是面向不同密码学部署的版本面（mbta/1
+> QUIC+TLS 1.3、mbta/2 QUIC+RFC 8998、mbta-tls/1 TCP+TLS 1.3；ntls 的 TLCP
+> 模式 `mbta-ntls/1` 为存量 ALPN 随 ntls binding 维护，不列分支）。
+
+**最终形态**：
+
+- QUIC binding（`quic/` 包）承载两分支，凭证二选一表达：
+  `TransportServerConfig.TLSCredentials` → `mbta/1`、`.GMCredentials` →
+  `mbta/2`（双填/缺填构造期报错）；每 UDP 监听恒单分支（GM 是 CryptoSetup
+  级开关，无法按连接选族）。
+- facade：`VersionV1`（"v1"）+ `VersionQUIC`（"quic"）+ `VersionNTLS` 三版本
+  常量；`WithV1`/`WithV1Credentials`（mbta/1）与 `WithQUIC`/
+  `WithQUICCredentials`（mbta/2）双监听并存（不同端口）。
+- **主力维护 = mbta/1、mbta/2、mbta-ntls/1**；`mbta-tls/1`（TCP+TLS 1.3）为
+  保留分支（随 ntls binding 维护，回归保障）。
+- profile 显式配置裁决（§7-4）不变——三分支下 profile 仍与传输密码正交，
+  MUST 经 WithClientProfile/WithProfile 显式设置。
+
+**维护层级**（后续投入基线）：主力分支的缺陷修复与性能优化优先；保留分支
+只做安全修复与回归保障，不新增能力。
+
 **前提（pollux-go 侧，唯一外部阻塞）**：fork 子树迁出独立 repo（或等价 proxy 可
 解析形态）+ 模块改名 + 打 tag（机械工作，半天级；代价是 subtree pull 模式终结，
 升级改手动三方 merge）。顺带修正 PATCHES.md 头部过期的 "Upstream v0.64.0"（正文

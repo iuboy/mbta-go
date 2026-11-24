@@ -36,3 +36,4 @@ require (
 // （git subtree，GM CryptoSetup；见 docs/plan-quic-upgrade.md §7）。
 // 路径相对本 go.mod——同级目录须有 pollux-go clone（与 go.work 同一前提）。
 replace github.com/quic-go/quic-go => ../pollux-go/quic-go
+replace github.com/iuboy/pollux-go => ../pollux-go

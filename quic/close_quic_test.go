@@ -91,9 +91,9 @@ func startCloseTestServer(t *testing.T, durable bool, sink core.BatchHandler) (a
 	}
 	srv, err := NewServer(ServerConfig{
 		Transport: TransportServerConfig{
-			Address:     "127.0.0.1:0",
-			Credentials: &ServerCredentials{CertFile: certFile, KeyFile: keyFile},
-			IdleTimeout: 10 * time.Second,
+			Address:       "127.0.0.1:0",
+			GMCredentials: &GMServerCredentials{CertFile: certFile, KeyFile: keyFile},
+			IdleTimeout:   10 * time.Second,
 		},
 		Auth:        core.NewStaticTokenValidator(map[string]string{closeTestToken: closeTestAgent}),
 		Policy:      policy,
@@ -131,9 +131,9 @@ func dialCloseTestClient(t *testing.T, addr string) *Client {
 	c, err := NewClient(ClientConfig{
 		Profile: corepb.Profile_PROFILE_INTL,
 		Transport: TransportClientConfig{
-			Server:      addr,
-			Credentials: &ClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试内自签证书
-			IdleTimeout: 10 * time.Second,
+			Server:        addr,
+			GMCredentials: &GMClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试内自签证书
+			IdleTimeout:   10 * time.Second,
 		},
 		AgentID:      closeTestAgent,
 		Token:        closeTestToken,
@@ -326,8 +326,8 @@ func TestClose_ServerShutdownDeliversFinalResults(t *testing.T) {
 func TestPreAuth_DataFramesNotQueued(t *testing.T) {
 	certFile, keyFile := writeSelfSignedCert(t, t.TempDir())
 	ln, err := Listen(TransportServerConfig{
-		Address:     "127.0.0.1:0",
-		Credentials: &ServerCredentials{CertFile: certFile, KeyFile: keyFile},
+		Address:       "127.0.0.1:0",
+		GMCredentials: &GMServerCredentials{CertFile: certFile, KeyFile: keyFile},
 	})
 	if err != nil {
 		t.Fatalf("Listen: %v", err)
@@ -361,8 +361,8 @@ func TestPreAuth_DataFramesNotQueued(t *testing.T) {
 	// RFC 8998，stdlib TLS 客户端无法与之握手）——本测试针对的是认证后的
 	// MBTA pre-auth 面，而非 TLS 拒绝面。
 	aconn, err := Dial(ctx, TransportClientConfig{
-		Server:      ln.Addr().String(),
-		Credentials: &ClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试内自签证书
+		Server:        ln.Addr().String(),
+		GMCredentials: &GMClientCredentials{InsecureSkipVerify: true}, //nolint:gosec // 测试内自签证书
 	})
 	if err != nil {
 		t.Fatalf("QUIC dial: %v", err)

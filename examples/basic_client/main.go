@@ -27,7 +27,7 @@ func main() {
 		// QUIC binding（mbta/2）走 RFC 8998 国密传输：证书为 SM2（make gen-certs
 		// 生成，路径相对本示例目录，与 server 示例一致）。应用层 profile 同样
 		// MUST 显式（facade 不再按 binding 推断默认）。
-		mbtago.WithQUICCredentials(quic.ClientCredentials{
+		mbtago.WithQUICCredentials(quic.GMClientCredentials{
 			CAFile:     "../../test/data/ntls/sm2_ca.pem",
 			ServerName: "localhost",
 		}),

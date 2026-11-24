@@ -107,8 +107,9 @@ type ClientConfig struct {
 	// profile」失去依据，plan-quic-upgrade.md §7）。
 	Profile corepb.Profile
 
-	// 版本专属配置。
-	QUICCreds *quic.ClientCredentials
+	// 版本专属配置（V1Creds = mbta/1 分支；QUICCreds = mbta/2 分支）。
+	V1Creds   *quic.TLSClientCredentials
+	QUICCreds *quic.GMClientCredentials
 	NTLSCreds *ntls.ClientCredentials
 
 	// Metrics 可选的可观测性接口（nil=NoOp）。客户端侧指标（BatchesSent/BatchLatency）。
@@ -176,7 +177,7 @@ func NewClient(opts ...ClientOption) (*Client, error) {
 //
 //	client, err := mbta.Dial(ctx, "localhost:7400", "my-agent", "secret-token",
 //	    "v1",
-//	    mbta.WithQUICCredentials(quic.ClientCredentials{CAFile: "ca.pem"}),
+//	    mbta.WithQUICCredentials(quic.GMClientCredentials{CAFile: "ca.pem"}),
 //	)
 //	if err != nil { ... }
 //	defer client.Close()
@@ -214,6 +215,8 @@ func (c *Client) initClient() (versionedClient, error) {
 	switch c.cfg.Version {
 	case VersionQUIC:
 		return c.initQUICClient()
+	case VersionV1:
+		return c.initV1Client()
 	case VersionNTLS:
 		return c.initNTLSClient()
 	default:
@@ -404,9 +407,44 @@ func (c *Client) ActiveVersion() ProtocolVersion {
 	return c.cfg.Version
 }
 
-// initQUICClient 构造 QUIC binding（mbta/2）客户端包装。
-// 注意：与 initNTLSClient 是并行字段拷贝——新增共享配置字段时两处必须同步
-// （Commands 曾在 server 侧漏抄，见审查 F1）。
+// initV1Client 构造 QUIC binding mbta/1 分支（TLS 1.3）客户端包装。
+// 注意：与 initQUICClient/initNTLSClient 是并行字段拷贝——新增共享配置字段时
+// 三处必须同步（Commands 曾在 server 侧漏抄，见审查 F1）。
+func (c *Client) initV1Client() (versionedClient, error) {
+	if c.cfg.V1Creds == nil {
+		return nil, core.NewError(core.ErrCodeCredential, "v1 credentials not provided (WithV1Credentials)")
+	}
+	// profile MUST 显式（WithClientProfile）——默认映射已废止（plan §7-4）。
+	if err := requireProfile(c.cfg.Profile); err != nil {
+		return nil, err
+	}
+
+	cfg := quic.ClientConfig{
+		Transport: quic.TransportClientConfig{
+			Server:         c.cfg.Server,
+			TLSCredentials: c.cfg.V1Creds,
+		},
+		AgentID:      c.cfg.AgentID,
+		Token:        c.cfg.Token,
+		Meta:         c.cfg.Meta,
+		Capabilities: c.cfg.Capabilities,
+		Profile:      c.cfg.Profile,
+		Metrics:      c.cfg.Metrics,
+		DrainTimeout: c.cfg.DrainTimeout,
+		AckTimeout:   c.cfg.AckTimeout,
+	}
+
+	client, err := quic.NewClient(cfg)
+	if err != nil {
+		return nil, err
+	}
+
+	return &versionWrapper[*quic.Client]{client: client}, nil
+}
+
+// initQUICClient 构造 QUIC binding mbta/2 分支（RFC 8998）客户端包装。
+// 注意：与 initV1Client/initNTLSClient 是并行字段拷贝——新增共享配置字段时
+// 三处必须同步（Commands 曾在 server 侧漏抄，见审查 F1）。
 func (c *Client) initQUICClient() (versionedClient, error) {
 	if c.cfg.QUICCreds == nil {
 		return nil, core.NewError(core.ErrCodeCredential, "quic credentials not provided (WithQUICCredentials)")
@@ -418,8 +456,8 @@ func (c *Client) initQUICClient() (versionedClient, error) {
 
 	cfg := quic.ClientConfig{
 		Transport: quic.TransportClientConfig{
-			Server:      c.cfg.Server,
-			Credentials: c.cfg.QUICCreds,
+			Server:        c.cfg.Server,
+			GMCredentials: c.cfg.QUICCreds,
 		},
 		AgentID:      c.cfg.AgentID,
 		Token:        c.cfg.Token,
@@ -558,8 +596,16 @@ func WithCapabilities(caps []string) ClientOption {
 	}
 }
 
+// WithV1Credentials 配置 mbta/1 分支（QUIC + TLS 1.3）的客户端凭证。
+func WithV1Credentials(creds quic.TLSClientCredentials) ClientOption {
+	return func(cc *ClientConfig) error {
+		cc.V1Creds = &creds
+		return nil
+	}
+}
+
 // WithQUICCredentials 配置 QUIC binding（mbta/2，RFC 8998）的客户端校验配置。
-func WithQUICCredentials(creds quic.ClientCredentials) ClientOption {
+func WithQUICCredentials(creds quic.GMClientCredentials) ClientOption {
 	return func(cc *ClientConfig) error {
 		cc.QUICCreds = &creds
 		return nil

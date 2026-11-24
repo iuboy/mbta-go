@@ -4,14 +4,16 @@ MBTA (Mebsuta Binary Transport Agent) — 高性能二进制日志传输协议�
 
 ## 协议版本
 
-| 传输 | ALPN | 传输层 | 状态 |
+| 传输 | ALPN | 传输层密码 | 维护层级 |
 | --- | --- | --- | --- |
-| quic | `mbta/2` | QUIC + RFC 8998（SM2/SM4-GCM/SM3） | ✅ 可用（`mbta/1` TLS 1.3 已除名） |
-| ntls | `mbta-tls/1` | TCP + TLS 1.3 | ✅ 可用 |
-| ntls | `mbta-ntls/1` | TCP + TLCP | ✅ 可用 |
+| quic | `mbta/2` | RFC 8998 国密（SM2/SM4-GCM/SM3） | **主力** |
+| quic | `mbta/1` | TLS 1.3（X25519/AES-GCM/SHA256，可 mTLS） | **主力** |
+| ntls | `mbta-ntls/1` | TLCP 国密（GB/T 38636，双 SM2 证书） | **主力** |
+| ntls | `mbta-tls/1` | TLS 1.3 | 保留分支 |
 
-> 应用层密码 profile（intl/gm）与传输层正交，**MUST 显式配置**
-> （`WithClientProfile`/`WithProfile`）——facade 不再按 binding 推断默认。
+> 三个加密学版本分支并存（非兼容结构，是面向不同密码学部署的分支面）。应用层
+> 密码 profile（intl/gm）与传输层正交，**MUST 显式配置**
+> （`WithClientProfile`/`WithProfile`）。
 
 > 协议完整规格见 [docs/mbta-core-spec.md](./docs/mbta-core-spec.md)（r3）。
 > QUIC binding 的 quic-go fork 解析依赖同级目录的 pollux-go clone（go.mod 目录
@@ -102,14 +104,18 @@ seq, err := client.SendLogs(ctx, batch)
 
 ```go
 server, err := mbta.NewServer(
-    mbta.WithQUIC(quic.TransportServerConfig{
+    mbta.WithQUIC(quic.TransportServerConfig{ // mbta/2 分支
         Address: "0.0.0.0:7400",
-        Credentials: &quic.ServerCredentials{
+        GMCredentials: &quic.GMServerCredentials{
             CertFile: "server.pem", // SM2 证书（RFC 8998）
             KeyFile:  "server.key",
         },
     }),
     mbta.WithProfile(corepb.Profile_PROFILE_GM),
+    // mbta/1 分支并行监听（另一端口）：WithV1(quic.TransportServerConfig{
+    //     Address: "0.0.0.0:7401",
+    //     TLSCredentials: &quic.TLSServerCredentials{CertFile: "tls.pem", KeyFile: "tls.key"},
+    // })
     // 注册式 sink：供给偏好（Raw/Durable/Async）静态声明
     mbta.WithSink(core.SinkOptions{Durable: true},
         func(ctx context.Context, ev core.BatchEvent, done func(core.Outcome)) {
@@ -174,8 +180,9 @@ default:
 | `WithVersion(v)`           | 指定协议版本（`v1`/`ntls`）         |
 | `WithAgentMeta(meta)`      | 设置 HELLO 元数据（hostname/os 等） |
 | `WithCapabilities(caps)`   | 声明能力（datagram/control_commands 等） |
-| `WithQUICCredentials(c)`   | 配置 QUIC（mbta/2）证书校验配置      |
-| `WithNTLSCredentials(cfg)` | 配置 NTLS（TCP+TLCP）凭据           |
+| `WithQUICCredentials(c)`   | 配置 mbta/2 分支校验配置             |
+| `WithV1Credentials(c)`     | 配置 mbta/1 分支凭证                 |
+| `WithNTLSCredentials(cfg)` | 配置 NTLS（TCP）凭据                |
 | `WithClientProfile(p)`     | 显式设置应用层 profile（intl/gm，必填） |
 | `WithClientMetrics(m)`     | 注入指标收集器                      |
 | `WithDrainTimeout(d)`      | Close 排空超时                      |
@@ -184,9 +191,9 @@ default:
 
 | 选项                        | 说明                              |
 | --------------------------- | --------------------------------- |
-| `WithQUIC(cfg)`             | 启用 QUIC（mbta/2）监听           |
+| `WithQUIC(cfg)`             | 启用 mbta/2 分支监听              |
 | `WithNTLS(cfg)`             | 启用 NTLS（TCP+TLCP）监听         |
-| `WithoutQUIC()`             | 关闭默认 QUIC 监听（仅用 NTLS）   |
+| `WithV1(cfg)`               | 启用 mbta/1 分支监听              |
 | `WithAuth(validator)`       | 设置令牌验证器                    |
 | `WithPolicy(policy)`        | 设置服务端策略（profile/ack_mode/credits/limits） |
 | `WithProfile(p)`            | 显式设置应用层 profile（intl/gm，必填） |
@@ -214,7 +221,7 @@ default:
 ┌─────────────────────────────────┐
 │  client.go / server.go          │  门面：Option API + 版本→profile 映射
 ├─────────────────────────────────┤
-│  quic/  ntls/                   │  传输 binding（QUIC+RFC8998 / TCP+TLCP|TLS1.3）
+│  quic/  ntls/                   │  传输 binding（QUIC 双分支 / TCP 双模式）
 ├─────────────────────────────────┤
 │  internal/protocol              │  协议核心（1-RTT 握手/credit/RESULT/状态机）
 │  internal/binding               │  共享 accept/握手编排

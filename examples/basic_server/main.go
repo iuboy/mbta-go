@@ -50,7 +50,7 @@ func main() {
 		// QUIC binding（mbta/2）：RFC 8998 国密传输，SM2 证书（make gen-certs 生成）。
 		mbtago.WithQUIC(quic.TransportServerConfig{
 			Address: "0.0.0.0:7400",
-			Credentials: &quic.ServerCredentials{
+			GMCredentials: &quic.GMServerCredentials{
 				CertFile: "../../test/data/ntls/sm2_sign_cert.pem",
 				KeyFile:  "../../test/data/ntls/sm2_sign_key.pem",
 			},

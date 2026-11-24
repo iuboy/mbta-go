@@ -69,12 +69,15 @@ func TestProfileExplicitFlowsToPolicy(t *testing.T) {
 	}
 }
 
-// TestQUICALPNIsMbta2 验证 QUIC binding 的 ALPN 恒 mbta/2（mbta/1 已除名，
-// plan-quic-upgrade.md §7）。
-func TestQUICALPNIsMbta2(t *testing.T) {
+// TestQUICALPNs 验证 QUIC binding 双分支 ALPN：mbta/1（TLS 1.3 保留分支）与
+// mbta/2（RFC 8998 主力分支），见 plan-quic-upgrade.md §7 三分支裁决。
+func TestQUICALPNs(t *testing.T) {
 	t.Parallel()
-	if got := quic.ALPNProtocol; got != "mbta/2" {
-		t.Errorf("quic ALPN = %q, want mbta/2", got)
+	if got := quic.ALPNMbta2; got != "mbta/2" {
+		t.Errorf("mbta/2 ALPN = %q, want mbta/2", got)
+	}
+	if got := quic.ALPNMbta1; got != "mbta/1" {
+		t.Errorf("mbta/1 ALPN = %q, want mbta/1", got)
 	}
 }
 

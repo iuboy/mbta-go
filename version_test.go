@@ -13,8 +13,8 @@ func TestParseVersion(t *testing.T) {
 		wantErr bool
 	}{
 		{"quic", VersionQUIC, false},
-		{"v1", "", true}, // mbta/1 已除名（plan-quic-upgrade.md §7）
-		{"v2", "", true}, // A2：v2 已删除，现在返回 error
+		{"v1", VersionV1, false}, // mbta/1 恢复为保留分支（维护者 2026-11-24 裁决）
+		{"v2", "", true},         // A2：v2 已删除，现在返回 error
 		{"ntls", VersionNTLS, false},
 		{"", "", true},
 		{"V1", "", true},   // 大小写敏感

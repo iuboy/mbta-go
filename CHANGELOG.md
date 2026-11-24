@@ -21,33 +21,38 @@ v0.1.0–v0.7.0 标签已从仓库（本地与 GitHub）移除，其变更条目
 
 ## [Unreleased]
 
-### 新特性（2026-11-24 第五批：QUIC binding 迁移 mbta/2——RFC 8998 国密传输）
+### 新特性（2026-11-24 第五批：QUIC binding 重构为双加密学分支——mbta/1 + mbta/2）
 
-- **QUIC binding 恒 RFC 8998**（plan-quic-upgrade.md §7 落地）：`quic-go` 解析到
-  pollux-go 仓库内的 fork 子树（go.mod 目录 replace，同级 clone 即可；其
-  GMCryptoSetup 经四轮安全审查），传输层 SM2 证书 + SM4-GCM/SM3 握手，
-  ALPN 恒 `mbta/2`。传输层证书 MUST 为 SM2（非 SM2 公钥构造期拒绝）；不支持
-  mTLS（客户端认证由 MBTA token_proof 承担）；TLS 层票据签发采用 1h 轮换 TEK
-  （票据对 MBTA 语义惰性，0-RTT 恒关）。
+- **三个加密学版本分支并存**（维护者终版裁决，plan-quic-upgrade.md §7.4；非
+  兼容结构，面向不同密码学部署）：`mbta/1`（QUIC + TLS 1.3，主力）、`mbta/2`
+  （QUIC + RFC 8998 国密，主力）、`mbta-ntls/1`（TCP + TLCP，主力）；
+  `mbta-tls/1`（TCP + TLS 1.3）为保留分支。分支由配置凭证二选一表达
+  （`TransportServerConfig.TLSCredentials` → mbta/1、`.GMCredentials` →
+  mbta/2，双填/缺填构造期报错），每监听恒单分支。
+- **mbta/2 分支**：`quic-go` 解析到 pollux-go 仓库内的 fork 子树（go.mod 目录
+  replace，同级 clone 即可；GMCryptoSetup 经四轮安全审查），传输层 SM2 证书 +
+  SM4-GCM/SM3 握手；TLS 层票据签发采用 1h 轮换 TEK（票据对 MBTA 语义惰性，
+  0-RTT 恒关）。
 
 ### 破坏性变更（2026-11-24 第五批）
 
-- **ALPN `mbta/1` 除名**：QUIC binding 原地迁移恒 `mbta/2`（RFC 8998）；TLS 1.3
-  传输路径删除。旧 mbta/1 客户端/服务端与新实现不互通（两代不并存，属预期）。
-- **包名 `v1/` → `quic/`**，类型面同步换名：`v1.QUICServerConfig`/`QUICClientConfig`
-  → `quic.TransportServerConfig`/`TransportClientConfig`；`v1.ServerCredentials`
-  字段收缩为 `{CertFile, KeyFile}`（SM2 证书/SM2 私钥，CAFile/ClientAuth 删除——
-  GM 握手层不支持 mTLS）；`v1.ClientCredentials` 收缩为 `{CAFile, ServerName,
-  InsecureSkipVerify}`（CertFile/KeyFile 删除——无客户端证书）。
-- **facade 选项换面**：`WithV1(cfg)` → `WithQUIC(cfg)`；`WithoutV1()` →
-  `WithoutQUIC()`；`WithV1Credentials(creds)` → `WithQUICCredentials(creds)`；
-  `Version1` → `VersionQUIC`（"quic"）。
+- **包名 `v1/` → `quic/`**：QUIC binding 双分支合并单包。传输配置类型换名：
+  `v1.QUICServerConfig`/`QUICClientConfig` → `quic.TransportServerConfig`/
+  `TransportClientConfig`，凭证字段二选一（`TLSCredentials`/`GMCredentials`，
+  取代单一 `Credentials`）；凭证类型按分支拆分：`TLSServerCredentials`/
+  `TLSClientCredentials`（mbta/1，支持 mTLS）与 `GMServerCredentials`/
+  `GMClientCredentials`（mbta/2，SM2 专用，不支持 mTLS——客户端认证由
+  MBTA token_proof 承担）。
+- **facade 版本常量与选项**：`VersionQUIC`（"quic"，mbta/2）+ `VersionV1`
+  （"v1"，mbta/1）双常量；`WithQUIC`/`WithQUICCredentials`（mbta/2）与
+  `WithV1`/`WithV1Credentials`（mbta/1）双监听并存；`WithoutV1` 删除
+  （监听面默认全关，改由 With* 显式启用——无监听启用时 NewServer 报错）。
 - **默认 profile 映射废止**：facade 不再按 binding 推断 profile（原 v1=intl /
   ntls=gm）——新增 `WithClientProfile`（客户端）/`WithProfile`（服务端），
   未显式设置时构造期报错。`ProfileFor`/`NTLSProfileFor` 删除。
-- **QUIC 依赖供应链变更**：quic-go 由上游换成 pollux-go 维护的 fork（上游 +
-  GM CryptoSetup + 上游未合入的 #4303 竞态修复）；fork 信任面覆盖全部 QUIC
-  用户，知情记录。
+- **QUIC 依赖供应链变更**：quic-go 与 pollux-go 均经 go.mod 目录 replace 解析
+  到同级 clone（quic-go 为 pollux-go 维护的 fork：上游 + GM CryptoSetup +
+  上游未合入的 #4303 竞态修复）；fork 信任面覆盖全部 QUIC 用户，知情记录。
 
 ### 新特性（2026-11-24 第四批：OTLP 直通批次 2——旧模型删除 + P3 快赢）
 
