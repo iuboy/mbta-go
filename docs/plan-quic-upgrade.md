@@ -231,7 +231,41 @@ config 显式关 Allow0RTT（quicgm 默认 fail-safe 拒绝，保持）。confor
 （pollux-go 四轮安全审查的沉没投入已证明 gm-QUIC 是真实意图），但 fork 改名涉及
 pollux-go 的维护纪律变更，应经其维护者确认。
 
-## 8. 验收清单
+### 7.2 裁决修订（2026-11-24，替代 §7.1）：单栈化——放弃「v1 保持上游」目标
+
+§7.1 的 A′ 保留了大量兼容机器：「v1 恒引 upstream」、双栈并存、「fork 仅被 v2
+引用」的 deps-check 断言——全部是在保护一个项目默认破坏性策略下**不存在的义务**。
+重裁决为**单栈化**：
+
+**依赖面（一次破坏性提交）**：
+
+1. go.mod：删除 `github.com/quic-go/quic-go` require，新增 `github.com/iuboy/quic-go`
+   （fork；改名仍是硬前提——那是 Go modules 结构约束，与兼容无关）。
+2. QUIC binding 的 import 路径全换 fork。GM 字段不设时 fork ≡ upstream + 两个上游
+   未合入的竞态修复（#4303 同源）+ 惰性 GM 字段——全项目统一跑 fork，无双栈、
+   无纯净性断言。
+3. fork 的信任面从此覆盖全部 QUIC 用户（含纯 v1 场景）——这是单栈化的已知代价，
+   CHANGELOG 破坏性条目知情记录供应链变更，不做任何兼容缓冲。
+
+**mbta/2 实施形态（否决 §7.1 的 v2/ 镜像包）**：并入现有 QUIC binding，作为
+**传输密码族轴**——v2/ 镜像 v1/quic_transport.go 正是 AGENTS.md 禁止的第二份
+逐字实现（F14 先例）。约束：
+
+- 每个 UDP 监听 = 单一密码族（GM 是 CryptoSetup 级开关，ALPN 在握手内协商，
+  无法按连接选族）。mbta/1 + mbta/2 并存 = 两个监听（或分部署）。
+- config 显式 knob（`TransportCrypto: TLS13 | RFC8998`），与 app profile 解耦
+  （§9.5 正交）；ALPN 按 knob 推导：TLS13→`mbta/1`，RFC8998→`mbta/2`。
+- 包名 `v1/` 改名 `quic/`（v1 服务 mbta/2 是语义漂移；破坏性默认允许），facade
+  `WithV1` → `WithQUIC`（可变参多监听：一个进程可同时跑两族）。ntls 不动。
+- 0-RTT 显式关闭（§12.4 已移除票据）；SM2 证书校验 fail-closed；GM 构造失败
+  fail-fast（fork 第 4 轮审查已实现构造期报错路径）。
+- conformance 传输无关套件零改动；集成三件套（握手/优雅关闭/pre-auth）× 两族
+  矩阵。
+- `make deps-check` 简化为防回潮断言：go.mod 不得出现 upstream quic-go。
+
+**时序（比 §7.1 少一轮）**：pollux-go 侧 fork 独立 repo + 改名 + 打 tag（半天，
+唯一阻塞项，经其维护者确认）→ mbta-go 单栈切换 + mbta/2 + 包改名一批完成
+（1-2 天）。无 v2 包、无双栈文档、无纯度断言。
 
 - [ ] `go.mod` diff 只有 quic-go 一行；`go mod tidy` 无其他改动
 - [ ] `GOWORK=off go build ./... && GOWORK=off go vet ./... && GOWORK=off go mod verify`
@@ -251,7 +285,7 @@ pollux-go 的维护纪律变更，应经其维护者确认。
 
 ## 10. 未决事项
 
-1. ~~`mbta/2` 选 A / B / C（第 7 节）~~ **已裁决（§7.1，2026-11-24）**：A′，
-   阻塞项 = pollux-go 侧 fork 独立模块化发布，经其维护者确认后启动。
+1. ~~`mbta/2` 选 A / B / C（第 7 节）~~ **已裁决并修订（§7.2，2026-11-24）**：
+   单栈化（替代 §7.1 的 A′），阻塞项 = pollux-go 侧 fork 独立模块化发布。
 2. E2E 基准的修复归属：随本升级一起做，还是归入 P1-2（credit）的修复。
 3. 是否要一个开发期检查（如 `make deps-check` 列出工作区内的目录替换），防止以后再出现本地与 CI 的栈偏差。

@@ -36,7 +36,7 @@
 | ALPN | 传输 | 密码 | 文档 | 状态 |
 |------|------|------|------|------|
 | `mbta/1` | QUIC | TLS 1.3 | （quic-binding 待编写） | ✅ 实现（`v1/`） |
-| `mbta/2` | QUIC | RFC 8998 | （quic-binding 待编写） | 🔲 计划中（裁决：fork 独立模块化为硬前提，见 plan-quic-upgrade.md §7.1） |
+| `mbta/2` | QUIC | RFC 8998 | （quic-binding 待编写） | 🔲 计划中（裁决：单栈化并入 QUIC binding，fork 独立模块化为硬前提，见 plan-quic-upgrade.md §7.2） |
 | `mbta-tls/1` | TCP | TLS 1.3 | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`，`Mode: ModeTLS13`） |
 | `mbta-ntls/1` | TCP | TLCP | [mbta-tcp-binding.md](./mbta-tcp-binding.md) | ✅ 实现（`ntls/`） |
 | `mbta-wt/1` | WebTransport | TLS 1.3 | — | 🔲 预留（r3 未定义） |
