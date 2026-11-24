@@ -7,6 +7,8 @@ import (
 	"sync"
 	"time"
 
+	"google.golang.org/protobuf/proto"
+
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	ntls "github.com/iuboy/mbta-go/ntls"
@@ -59,6 +61,7 @@ type versionedClient interface {
 	Connect(ctx context.Context) error
 	SendBatch(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
 	SendDatagram(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
+	SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error)
 	Close() error
 	State() string
 	SetResultHandler(handler ResultHandler)
@@ -257,6 +260,24 @@ func (c *Client) SendDatagram(ctx context.Context, batch *core.SignalBatch, opts
 	return c.client.SendDatagram(ctx, batch, opts...)
 }
 
+// SendOTLP 以 OTLP 直通路径发送一个 OTLP Data 消息（LogsData / MetricsData /
+// TracesData / ProfilesData 之一，可靠 BATCH），返回分配的 seq。
+//
+// kind 由消息类型推导；signal_count 按实际记录数填充；kind=PROFILES 自动携带
+// 当前 development version 并要求 profiles 能力已协商；payload 超出协商的
+// max_batch_bytes 时本地报错（不消耗 seq/credit）。opts 携带 per-call 选项
+// （如 WithCorrelation）。RLock 保护同 SendBatch。
+func (c *Client) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	c.mu.RLock()
+	defer c.mu.RUnlock()
+
+	if c.client == nil {
+		return 0, core.NewError(core.ErrCodeSession, "not connected (call Connect first)")
+	}
+
+	return c.client.SendOTLP(ctx, msg, opts...)
+}
+
 // Close 关闭客户端并释放全部资源。Close 后不可重连（Connect 返回错误）。
 //
 // token 生命周期：Go string 不可变，库不做内存清零（清零副本不触及堆上其他
@@ -426,6 +447,7 @@ type versionedCore[C any] interface {
 	Connect(ctx context.Context) error
 	SendBatch(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
 	SendDatagram(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error)
+	SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error)
 	Close() error
 	State() core.State
 	SetResultHandler(handler func(seq uint64, level string, code uint32, correlation string))
@@ -446,6 +468,9 @@ func (w *versionWrapper[C]) SendBatch(ctx context.Context, batch *core.SignalBat
 }
 func (w *versionWrapper[C]) SendDatagram(ctx context.Context, batch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
 	return w.client.SendDatagram(ctx, batch, opts...)
+}
+func (w *versionWrapper[C]) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	return w.client.SendOTLP(ctx, msg, opts...)
 }
 func (w *versionWrapper[C]) Close() error  { return w.client.Close() }
 func (w *versionWrapper[C]) State() string { return w.client.State().String() }

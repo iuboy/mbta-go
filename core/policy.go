@@ -34,6 +34,10 @@ const (
 	// 表示"该 agent 接受命令帧"，实际命令安全由服务端 RBAC+审计把守；不希望
 	// 启用的部署可从 SupportedCapabilities 移除。
 	CapControlCommands = "control_commands"
+	// CapProfiles 允许 Batch 以 OTLP 直通承载 Profiles 信号（Development）。
+	// 默认关闭（不在 DefaultServerPolicy 中）：Development schema 仍会变化，
+	// 服务端只做条数与版本元数据校验（内容不解释），启用由部署显式声明。
+	CapProfiles = "profiles"
 )
 
 // MaxZstdDictBytes 限制服务端可配置的 zstd 字典尺寸（DICT 帧走 control 通道，
@@ -185,6 +189,7 @@ var KnownCaps = map[string]bool{
 	CapDualIntegrity:   true,
 	CapZstdDict:        true,
 	CapControlCommands: true,
+	CapProfiles:        true,
 }
 
 // FilterUnknownCaps 返回不在注册表中的能力（客户端 NewClient fail-fast）。

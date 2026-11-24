@@ -38,6 +38,11 @@ type quicTransport struct {
 	// openDataStreams 统计已接受、尚未读到 EOF 的 data stream 数：DataQuiescent 以
 	// 「全部 data stream 均已收到 FIN」为 QUIC 侧的静默条件。
 	openDataStreams atomic.Int64
+	// dataStreamAccepted 标记本连接是否已接受过至少一条 data stream——在首条
+	// data stream 被 accept 之前，openDataStreams==0 与「客户端尚未开流」不可区分，
+	// 此刻必须报告非静默（否则 CLOSE 抢在 accept 前处理会把「未开始」误判为
+	// 「已结束」，先于数据帧进入 Draining 丢尾——flush-then-close 实测复现）。
+	dataStreamAccepted atomic.Bool
 	// preAuthDropped 统计认证前被丢弃的 data 帧数（诊断用，见 [quicTransport.readDataStream]）。
 	preAuthDropped atomic.Int64
 	// doneClosed 记录 done channel 是否已关闭（acceptDataStreams 的退出路径与
@@ -123,6 +128,7 @@ func (t *quicTransport) acceptDataStreams(ctx context.Context) {
 			close(t.dataCh)
 			return
 		}
+		t.dataStreamAccepted.Store(true)
 		t.wg.Add(1)
 		t.openDataStreams.Add(1)
 		go t.readDataStream(ctx, s)
@@ -229,8 +235,13 @@ func (t *quicTransport) limitsFor() func(uint64) core.FrameLimits {
 //
 // QUIC 上 data 帧与 CLOSE 走不同 stream，没有到达序，只能以 FIN 为界：客户端先结束
 // data stream 再发 CLOSE（[v1ClientTransport.CloseDataSend]），FIN 之前的帧全部属于
-// 「CLOSE 之前」。不发 FIN 的对端恒不静默，由协议层的静默窗口兜底。
+// 「CLOSE 之前」。不发 FIN 的对端恒不静默，由协议层按完整预算兜底。
+// 首条 data stream 尚未被 accept 时也非静默——「未见到流」与「全部流已 FIN」
+// 必须可区分（见 dataStreamAccepted 字段注释）。
 func (t *quicTransport) DataQuiescent() bool {
+	if !t.dataStreamAccepted.Load() {
+		return false
+	}
 	return len(t.dataCh) == 0 && t.openDataStreams.Load() == 0
 }
 

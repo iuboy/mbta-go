@@ -5,11 +5,14 @@ package protocol
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
 	"slices"
 	"sync"
 	"sync/atomic"
 	"time"
+
+	"google.golang.org/protobuf/proto"
 
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
@@ -284,29 +287,34 @@ func (c *CoreClient) pickCompression(batchWireLen int) corepb.Compression {
 	return corepb.Compression_COMPRESSION_NONE
 }
 
-// encodeAndSeal 在 sendMu 临界区内完成：状态/过期检查 → seq 分配（单一计数器，
-// BATCH/DGRAM 共享）→ Batch 编码 → 压缩启发 → Envelope 封装（dual_integrity
-// 协商启用时附外层 mac）。credit 消耗由可靠路径调用方在同一临界区续做。
-func (c *CoreClient) encodeAndSeal(sb *core.SignalBatch, sc *core.SendConfig, frameType uint8) ([]byte, uint64, error) {
+// sendPrecheck 是两条发送路径共用的前置检查（sendMu 临界区内调用）：
+// Ready 状态与会话过期。
+func (c *CoreClient) sendPrecheck() error {
 	if c.sm.State() != core.StateReady {
-		return nil, 0, core.NewError(core.ErrCodeSession, "not ready")
+		return core.NewError(core.ErrCodeSession, "not ready")
 	}
 	if exp := c.expiry.Load(); exp > 0 && time.Now().Unix() > exp {
-		return nil, 0, core.NewError(core.ErrCodeServerDraining, "session expired, reconnect required")
+		return core.NewError(core.ErrCodeServerDraining, "session expired, reconnect required")
 	}
-	codec := corepb.Codec_CODEC_PROTO
-	if v, ok := c.codec.Load().(corepb.Codec); ok {
-		codec = v
+	return nil
+}
+
+// checkBatchSize 是协商 max_batch_bytes 的本地预检（审查 P2-7）：载荷超出协商
+// 上限时在 seq 分配与 credit 消耗之前报错——此前本地发送成功、白绕一圈后才被
+// 服务端拒 batch_too_large（白烧 seq + 额度 + 一次往返）。
+func (c *CoreClient) checkBatchSize(n int) error {
+	if lim, ok := c.limits.Load().(*corepb.Limits); ok && lim.GetMaxBatchBytes() > 0 && uint64(n) > lim.GetMaxBatchBytes() {
+		return core.NewError(core.ErrCodeBatch, fmt.Sprintf("payload %d bytes exceeds negotiated max_batch_bytes %d (rejected locally)", n, lim.GetMaxBatchBytes()))
 	}
-	batchWire, err := core.MarshalSignalBatchCodec(codec, sb)
-	if err != nil {
-		return nil, 0, core.WrapError(core.ErrCodeBatch, "marshal signal batch", err)
-	}
+	return nil
+}
+
+// sealAndAllocate 分配 seq、构建 Batch、编码并封装 Envelope（sendMu 临界区内）。
+// build 在 seq 分配之后调用（Batch.Seq 需要它）——构建失败即烧 seq，与旧实现
+// 一致：marshal 类失败是本地编程错误而非协议路径（尺寸预检已在 seq 之前完成）。
+func (c *CoreClient) sealAndAllocate(frameType uint8, build func(seq uint64) *core.Batch) ([]byte, uint64, error) {
 	seq := c.seq.Next()
-	batch := &core.Batch{Seq: seq, EventsCount: uint32(len(sb.Signals)), Payload: batchWire}
-	if sc.TraceContext != nil {
-		batch.Trace = sc.TraceContext
-	}
+	batch := build(seq)
 	bw, err := core.Encode(batch)
 	if err != nil {
 		return nil, 0, core.WrapError(core.ErrCodeBatch, "encode batch", err)
@@ -324,6 +332,112 @@ func (c *CoreClient) encodeAndSeal(sb *core.SignalBatch, sc *core.SendConfig, fr
 		return nil, 0, err
 	}
 	return envPayload, seq, nil
+}
+
+// encodeAndSeal 在 sendMu 临界区内完成旧模型发送：状态/过期检查 → SignalBatch
+// 编码 → 尺寸本地预检 → seq 分配 → Batch 编码（correlation 随选项接线，P1-4）
+// → 压缩启发 → Envelope 封装（dual_integrity 协商启用时附外层 mac）。
+// credit 消耗由可靠路径调用方在同一临界区续做。
+func (c *CoreClient) encodeAndSeal(sb *core.SignalBatch, sc *core.SendConfig, frameType uint8) ([]byte, uint64, error) {
+	if err := c.sendPrecheck(); err != nil {
+		return nil, 0, err
+	}
+	codec := corepb.Codec_CODEC_PROTO
+	if v, ok := c.codec.Load().(corepb.Codec); ok {
+		codec = v
+	}
+	batchWire, err := core.MarshalSignalBatchCodec(codec, sb)
+	if err != nil {
+		return nil, 0, core.WrapError(core.ErrCodeBatch, "marshal signal batch", err)
+	}
+	if err := c.checkBatchSize(len(batchWire)); err != nil {
+		return nil, 0, err
+	}
+	return c.sealAndAllocate(frameType, func(seq uint64) *core.Batch {
+		batch := &core.Batch{Seq: seq, Correlation: sc.Correlation, EventsCount: uint32(len(sb.Signals)), Payload: batchWire}
+		if sc.TraceContext != nil {
+			batch.Trace = sc.TraceContext
+		}
+		return batch
+	})
+}
+
+// encodeAndSealOTLP 在 sendMu 临界区内完成 OTLP 直通发送（与 encodeAndSeal 同一
+// 前置与封装序列；payload 为 OTLP Data 消息的 protobuf 编码）。
+func (c *CoreClient) encodeAndSealOTLP(kind core.SignalKind, signalCount uint32, devVersion uint32, payload []byte, sc *core.SendConfig, frameType uint8) ([]byte, uint64, error) {
+	if err := c.sendPrecheck(); err != nil {
+		return nil, 0, err
+	}
+	if err := c.checkBatchSize(len(payload)); err != nil {
+		return nil, 0, err
+	}
+	return c.sealAndAllocate(frameType, func(seq uint64) *core.Batch {
+		return &core.Batch{
+			Seq: seq, Correlation: sc.Correlation, Payload: payload,
+			Kind: kind, Encoding: core.PayloadEncodingOTLPProtobuf,
+			SignalCount: signalCount, ProfilesDevVersion: devVersion,
+		}
+	})
+}
+
+// SendOTLP 以 OTLP 直通路径发送一个 OTLP Data 消息（可靠 BATCH），返回分配的 seq。
+//
+// msg 必须是四种可承载的 Data 消息之一（LogsData/MetricsData/TracesData/
+// ProfilesData——[core.KindOf] 判定）；signal_count 由实际记录数推导（与服务端
+// 交叉核对同源），kind=PROFILES 自动填充当前 development version，并要求 profiles
+// 能力已协商（未协商在本地报错——服务端同样拒绝，早失败省一次往返）。
+// opts 携带 per-call 选项（如 [core.WithCorrelation]）。
+func (c *CoreClient) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	if msg == nil || !msg.ProtoReflect().IsValid() {
+		return 0, core.NewError(core.ErrCodeBatch, "otlp message must not be nil")
+	}
+	kind, ok := core.KindOf(msg)
+	if !ok {
+		return 0, core.NewError(core.ErrCodeBatch, "message is not an OTLP Data type this protocol can carry")
+	}
+	if kind == core.SignalKindProfiles && !slices.Contains(c.SelectedCapabilities(), core.CapProfiles) {
+		return 0, core.NewError(core.ErrCodeBatch, "profiles capability not negotiated")
+	}
+	sc := core.ApplySendOptions(opts)
+
+	payload, err := proto.Marshal(msg)
+	if err != nil {
+		return 0, core.WrapError(core.ErrCodeBatch, "marshal otlp message", err)
+	}
+	count, err := core.CountOtlpRecords(kind, msg)
+	if err != nil {
+		return 0, err
+	}
+	devVersion := uint32(0)
+	if kind == core.SignalKindProfiles {
+		devVersion = core.CurrentProfilesDevVersion
+	}
+
+	c.sendMu.Lock()
+	envPayload, seq, err := c.encodeAndSealOTLP(kind, uint32(count), devVersion, payload, &sc, core.TypeBatch)
+	if err != nil {
+		c.sendMu.Unlock()
+		return 0, err
+	}
+	// credit 消耗与 seq 分配同一临界区。
+	ledger := c.ledger.Load()
+	if ledger == nil {
+		c.sendMu.Unlock()
+		return 0, core.NewError(core.ErrCodeSession, "handshake incomplete")
+	}
+	if cerr := ledger.Consume(seq, int64(len(envPayload)), sc.Correlation, time.Now().Add(c.cfg.AckTimeout)); cerr != nil {
+		c.sendMu.Unlock()
+		return 0, cerr
+	}
+	c.sendMu.Unlock()
+
+	if werr := c.transport().WriteFrame(ctx, core.TypeBatch, envPayload); werr != nil {
+		// 写失败 Rollback：服务端从未收到该帧、不会为此返还 CREDIT。
+		ledger.Rollback(seq)
+		return 0, core.WrapError(core.ErrCodeBatch, "write batch", werr)
+	}
+	c.metrics.BatchesSent().Inc()
+	return seq, nil
 }
 
 // SendBatch 发送一个 SignalBatch（可靠路径），返回分配的 seq。
@@ -345,7 +459,7 @@ func (c *CoreClient) SendBatch(ctx context.Context, sb *core.SignalBatch, opts .
 		c.sendMu.Unlock()
 		return 0, core.NewError(core.ErrCodeSession, "handshake incomplete")
 	}
-	if cerr := ledger.Consume(seq, int64(len(envPayload)), "", time.Now().Add(c.cfg.AckTimeout)); cerr != nil {
+	if cerr := ledger.Consume(seq, int64(len(envPayload)), sc.Correlation, time.Now().Add(c.cfg.AckTimeout)); cerr != nil {
 		c.sendMu.Unlock()
 		return 0, cerr
 	}

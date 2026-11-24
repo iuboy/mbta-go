@@ -39,19 +39,31 @@ func TestSession_NilCallbackDisconnectNoPanic(t *testing.T) {
 
 // TestSession_LifecycleEventsDelivered 注入回调后 CONNECTED/DISCONNECTED
 // 各投递一次：AgentID/SessionID 正确、次序符合生命周期。
+// CONNECTED 在密钥确认（首个成功解密的 data 帧）时投递（审查 P1-3：重放 HELLO
+// 无密钥的会话不得触发任何会话事件）——测试先发一批完成确认。
 func TestSession_LifecycleEventsDelivered(t *testing.T) {
 	events := make(chan core.SessionEvent, 4)
 	env := startEnv(t, envConfig{onSession: func(ev core.SessionEvent) {
 		events <- ev
 	}})
 
-	// CONNECTED：握手完成即投递（startEnv 返回时握手已毕，仍用超时等待
-	// 规避投递时序假设）。
+	// 密钥确认前不得有 CONNECTED（重放防线的行为面）。
+	select {
+	case ev := <-events:
+		t.Fatalf("session event %v before key confirmation (batch 1 sent)", ev.Type)
+	case <-time.After(150 * time.Millisecond):
+	}
+
+	// 发一批：AEAD 解密成功即证明密钥持有 → CONNECTED。
+	env.sendBatch(t, 1, "key-confirmation", "")
+	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+
+	// CONNECTED：密钥确认后投递。
 	var connected core.SessionEvent
 	select {
 	case connected = <-events:
 	case <-time.After(5 * time.Second):
-		t.Fatal("CONNECTED event not delivered after handshake")
+		t.Fatal("CONNECTED event not delivered after first valid batch")
 	}
 	if connected.Type != core.SessionConnected {
 		t.Fatalf("first event type = %v, want SessionConnected", connected.Type)

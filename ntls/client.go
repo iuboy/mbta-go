@@ -11,6 +11,8 @@ import (
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"github.com/iuboy/mbta-go/internal/binding"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/iuboy/mbta-go/internal/protocol"
 )
 
@@ -250,6 +252,12 @@ func (c *Client) SendBatch(ctx context.Context, signalBatch *core.SignalBatch, o
 // 保持与 v1 binding 同形 API 面，调用方代码无需按 binding 分支。
 func (c *Client) SendDatagram(ctx context.Context, signalBatch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
 	return c.core.SendDatagram(ctx, signalBatch, opts...)
+}
+
+// SendOTLP 以 OTLP 直通路径发送一个 OTLP Data 消息（与 [v1.Client.SendOTLP]
+// 并行面——双 binding 公共方法集保持对称）。
+func (c *Client) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	return c.core.SendOTLP(ctx, msg, opts...)
 }
 
 // SetResultHandler 注册结果回调：服务端 RESULT（accepted/durable/rejected/released）

@@ -283,6 +283,111 @@ func (Compression) EnumDescriptor() ([]byte, []int) {
 	return file_control_proto_rawDescGZIP(), []int{4}
 }
 
+// SignalKind 是直通 Batch.payload 承载的 OTLP 信号种类（append-only 注册表：
+// 新增只追加）。零值 = 旧模型（非直通），接收端对「直通却零值」fail-closed。
+type SignalKind int32
+
+const (
+	SignalKind_SIGNAL_KIND_UNSPECIFIED SignalKind = 0
+	SignalKind_SIGNAL_KIND_LOGS        SignalKind = 1 // payload = opentelemetry.proto.logs.v1.LogsData
+	SignalKind_SIGNAL_KIND_METRICS     SignalKind = 2 // payload = opentelemetry.proto.metrics.v1.MetricsData
+	SignalKind_SIGNAL_KIND_TRACES      SignalKind = 3 // payload = opentelemetry.proto.trace.v1.TracesData
+	SignalKind_SIGNAL_KIND_PROFILES    SignalKind = 4 // payload = opentelemetry.proto.profiles.v1development.ProfilesData（Development）
+)
+
+// Enum value maps for SignalKind.
+var (
+	SignalKind_name = map[int32]string{
+		0: "SIGNAL_KIND_UNSPECIFIED",
+		1: "SIGNAL_KIND_LOGS",
+		2: "SIGNAL_KIND_METRICS",
+		3: "SIGNAL_KIND_TRACES",
+		4: "SIGNAL_KIND_PROFILES",
+	}
+	SignalKind_value = map[string]int32{
+		"SIGNAL_KIND_UNSPECIFIED": 0,
+		"SIGNAL_KIND_LOGS":        1,
+		"SIGNAL_KIND_METRICS":     2,
+		"SIGNAL_KIND_TRACES":      3,
+		"SIGNAL_KIND_PROFILES":    4,
+	}
+)
+
+func (x SignalKind) Enum() *SignalKind {
+	p := new(SignalKind)
+	*p = x
+	return p
+}
+
+func (x SignalKind) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (SignalKind) Descriptor() protoreflect.EnumDescriptor {
+	return file_control_proto_enumTypes[5].Descriptor()
+}
+
+func (SignalKind) Type() protoreflect.EnumType {
+	return &file_control_proto_enumTypes[5]
+}
+
+func (x SignalKind) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use SignalKind.Descriptor instead.
+func (SignalKind) EnumDescriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{5}
+}
+
+// PayloadEncoding 是直通 Batch.payload 的编码（已规格化，首版单值；接收端对
+// 未注册值 fail-closed）。零值 = 旧模型（SignalBatch，批次 1 共存期）。
+type PayloadEncoding int32
+
+const (
+	PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED   PayloadEncoding = 0
+	PayloadEncoding_PAYLOAD_ENCODING_OTLP_PROTOBUF PayloadEncoding = 1
+)
+
+// Enum value maps for PayloadEncoding.
+var (
+	PayloadEncoding_name = map[int32]string{
+		0: "PAYLOAD_ENCODING_UNSPECIFIED",
+		1: "PAYLOAD_ENCODING_OTLP_PROTOBUF",
+	}
+	PayloadEncoding_value = map[string]int32{
+		"PAYLOAD_ENCODING_UNSPECIFIED":   0,
+		"PAYLOAD_ENCODING_OTLP_PROTOBUF": 1,
+	}
+)
+
+func (x PayloadEncoding) Enum() *PayloadEncoding {
+	p := new(PayloadEncoding)
+	*p = x
+	return p
+}
+
+func (x PayloadEncoding) String() string {
+	return protoimpl.X.EnumStringOf(x.Descriptor(), protoreflect.EnumNumber(x))
+}
+
+func (PayloadEncoding) Descriptor() protoreflect.EnumDescriptor {
+	return file_control_proto_enumTypes[6].Descriptor()
+}
+
+func (PayloadEncoding) Type() protoreflect.EnumType {
+	return &file_control_proto_enumTypes[6]
+}
+
+func (x PayloadEncoding) Number() protoreflect.EnumNumber {
+	return protoreflect.EnumNumber(x)
+}
+
+// Deprecated: Use PayloadEncoding.Descriptor instead.
+func (PayloadEncoding) EnumDescriptor() ([]byte, []int) {
+	return file_control_proto_rawDescGZIP(), []int{6}
+}
+
 type CommandType int32
 
 const (
@@ -325,11 +430,11 @@ func (x CommandType) String() string {
 }
 
 func (CommandType) Descriptor() protoreflect.EnumDescriptor {
-	return file_control_proto_enumTypes[5].Descriptor()
+	return file_control_proto_enumTypes[7].Descriptor()
 }
 
 func (CommandType) Type() protoreflect.EnumType {
-	return &file_control_proto_enumTypes[5]
+	return &file_control_proto_enumTypes[7]
 }
 
 func (x CommandType) Number() protoreflect.EnumNumber {
@@ -338,7 +443,7 @@ func (x CommandType) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CommandType.Descriptor instead.
 func (CommandType) EnumDescriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{5}
+	return file_control_proto_rawDescGZIP(), []int{7}
 }
 
 type CommandAckCode int32
@@ -380,11 +485,11 @@ func (x CommandAckCode) String() string {
 }
 
 func (CommandAckCode) Descriptor() protoreflect.EnumDescriptor {
-	return file_control_proto_enumTypes[6].Descriptor()
+	return file_control_proto_enumTypes[8].Descriptor()
 }
 
 func (CommandAckCode) Type() protoreflect.EnumType {
-	return &file_control_proto_enumTypes[6]
+	return &file_control_proto_enumTypes[8]
 }
 
 func (x CommandAckCode) Number() protoreflect.EnumNumber {
@@ -393,7 +498,7 @@ func (x CommandAckCode) Number() protoreflect.EnumNumber {
 
 // Deprecated: Use CommandAckCode.Descriptor instead.
 func (CommandAckCode) EnumDescriptor() ([]byte, []int) {
-	return file_control_proto_rawDescGZIP(), []int{6}
+	return file_control_proto_rawDescGZIP(), []int{8}
 }
 
 type Hello struct {
@@ -832,15 +937,27 @@ func (x *Envelope) GetMac() []byte {
 	return nil
 }
 
+// Batch 是 BATCH/DGRAM 帧的数据载荷。
+//
+// 双模型共存（批次 1，2026-11-24）：encoding 零值 = 旧模型（payload 为
+// SignalBatch 编码，schema 权威 proto/signal.proto，codec 见 core/codec.go）；
+// PAYLOAD_ENCODING_OTLP_PROTOBUF = OTLP 直通（payload 为 kind 决定的 OTLP Data
+// 消息，权威 opentelemetry-proto，规范见 docs/plan-otlp-passthrough.md）。
+// 批次 2 将删除旧模型并把 3/4 转 reserved——字段号不复用（spec §12.2），
+// reserved 现在写入即断死复用。
 type Batch struct {
-	state         protoimpl.MessageState `protogen:"open.v1"`
-	Seq           uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`                                    // 必须与 Envelope.seq 一致（AD 绑定 Envelope.seq；不一致 = batch_invalid）
-	Correlation   string                 `protobuf:"bytes,2,opt,name=correlation,proto3" json:"correlation,omitempty"`                     // 可选对账句柄，RESULT 原样回显
-	Trace         *TraceContext          `protobuf:"bytes,3,opt,name=trace,proto3" json:"trace,omitempty"`                                 // 可选（trace_context 能力）
-	EventsCount   uint32                 `protobuf:"varint,4,opt,name=events_count,json=eventsCount,proto3" json:"events_count,omitempty"` // 事件数（Raw 快速路径不解码即知）
-	Payload       []byte                 `protobuf:"bytes,5,opt,name=payload,proto3" json:"payload,omitempty"`                             // SignalBatch 编码（proto 或 cbor）
-	unknownFields protoimpl.UnknownFields
-	sizeCache     protoimpl.SizeCache
+	state              protoimpl.MessageState `protogen:"open.v1"`
+	Seq                uint64                 `protobuf:"varint,1,opt,name=seq,proto3" json:"seq,omitempty"`                                                           // 必须与 Envelope.seq 一致（AD 绑定 Envelope.seq；不一致 = batch_invalid）
+	Correlation        string                 `protobuf:"bytes,2,opt,name=correlation,proto3" json:"correlation,omitempty"`                                            // 可选对账句柄，RESULT 原样回显
+	Trace              *TraceContext          `protobuf:"bytes,3,opt,name=trace,proto3" json:"trace,omitempty"`                                                        // 旧模型：可选 W3C trace（trace_context 能力）；批次 2 转 reserved
+	EventsCount        uint32                 `protobuf:"varint,4,opt,name=events_count,json=eventsCount,proto3" json:"events_count,omitempty"`                        // 旧模型：事件数（Raw 快速路径不解码即知）；批次 2 转 reserved
+	Payload            []byte                 `protobuf:"bytes,5,opt,name=payload,proto3" json:"payload,omitempty"`                                                    // encoding 决定：SignalBatch 编码（旧）或 OTLP Data 消息（直通）
+	Kind               SignalKind             `protobuf:"varint,6,opt,name=kind,proto3,enum=mbta.v1.SignalKind" json:"kind,omitempty"`                                 // 直通必填：payload 承载的 OTLP 信号种类；旧模型 MUST 置零
+	Encoding           PayloadEncoding        `protobuf:"varint,7,opt,name=encoding,proto3,enum=mbta.v1.PayloadEncoding" json:"encoding,omitempty"`                    // 零值 = 旧模型（兼容共存期）；OTLP_PROTOBUF = 直通
+	SignalCount        uint32                 `protobuf:"varint,8,opt,name=signal_count,json=signalCount,proto3" json:"signal_count,omitempty"`                        // 直通：payload 内记录/数据点/Span/Profile 条数；服务端与实际条数比对
+	ProfilesDevVersion uint32                 `protobuf:"varint,9,opt,name=profiles_dev_version,json=profilesDevVersion,proto3" json:"profiles_dev_version,omitempty"` // 直通且 kind=PROFILES 时必填（OTLP Profiles development version）；其余 MUST 置零
+	unknownFields      protoimpl.UnknownFields
+	sizeCache          protoimpl.SizeCache
 }
 
 func (x *Batch) Reset() {
@@ -906,6 +1023,34 @@ func (x *Batch) GetPayload() []byte {
 		return x.Payload
 	}
 	return nil
+}
+
+func (x *Batch) GetKind() SignalKind {
+	if x != nil {
+		return x.Kind
+	}
+	return SignalKind_SIGNAL_KIND_UNSPECIFIED
+}
+
+func (x *Batch) GetEncoding() PayloadEncoding {
+	if x != nil {
+		return x.Encoding
+	}
+	return PayloadEncoding_PAYLOAD_ENCODING_UNSPECIFIED
+}
+
+func (x *Batch) GetSignalCount() uint32 {
+	if x != nil {
+		return x.SignalCount
+	}
+	return 0
+}
+
+func (x *Batch) GetProfilesDevVersion() uint32 {
+	if x != nil {
+		return x.ProfilesDevVersion
+	}
+	return 0
 }
 
 type Result struct {
@@ -1545,13 +1690,18 @@ const file_control_proto_rawDesc = "" +
 	"\n" +
 	"ciphertext\x18\x04 \x01(\fR\n" +
 	"ciphertext\x12\x10\n" +
-	"\x03mac\x18\x05 \x01(\fR\x03mac\"\xa5\x01\n" +
+	"\x03mac\x18\x05 \x01(\fR\x03mac\"\xe5\x02\n" +
 	"\x05Batch\x12\x10\n" +
 	"\x03seq\x18\x01 \x01(\x04R\x03seq\x12 \n" +
 	"\vcorrelation\x18\x02 \x01(\tR\vcorrelation\x12+\n" +
 	"\x05trace\x18\x03 \x01(\v2\x15.mbta.v1.TraceContextR\x05trace\x12!\n" +
 	"\fevents_count\x18\x04 \x01(\rR\veventsCount\x12\x18\n" +
-	"\apayload\x18\x05 \x01(\fR\apayload\"\xbf\x01\n" +
+	"\apayload\x18\x05 \x01(\fR\apayload\x12'\n" +
+	"\x04kind\x18\x06 \x01(\x0e2\x13.mbta.v1.SignalKindR\x04kind\x124\n" +
+	"\bencoding\x18\a \x01(\x0e2\x18.mbta.v1.PayloadEncodingR\bencoding\x12!\n" +
+	"\fsignal_count\x18\b \x01(\rR\vsignalCount\x120\n" +
+	"\x14profiles_dev_version\x18\t \x01(\rR\x12profilesDevVersionJ\x04\b\n" +
+	"\x10\vJ\x04\b\v\x10\f\"\xbf\x01\n" +
 	"\x06Result\x12\x17\n" +
 	"\aref_seq\x18\x01 \x01(\x04R\x06refSeq\x12*\n" +
 	"\x05level\x18\x02 \x01(\x0e2\x14.mbta.v1.ResultLevelR\x05level\x12\x12\n" +
@@ -1621,7 +1771,17 @@ const file_control_proto_rawDesc = "" +
 	"\x10COMPRESSION_GZIP\x10\x02\x12\x14\n" +
 	"\x10COMPRESSION_ZSTD\x10\x03\x12\x13\n" +
 	"\x0fCOMPRESSION_LZ4\x10\x04\x12\x19\n" +
-	"\x15COMPRESSION_ZSTD_DICT\x10\x05*\xc2\x01\n" +
+	"\x15COMPRESSION_ZSTD_DICT\x10\x05*\x8a\x01\n" +
+	"\n" +
+	"SignalKind\x12\x1b\n" +
+	"\x17SIGNAL_KIND_UNSPECIFIED\x10\x00\x12\x14\n" +
+	"\x10SIGNAL_KIND_LOGS\x10\x01\x12\x17\n" +
+	"\x13SIGNAL_KIND_METRICS\x10\x02\x12\x16\n" +
+	"\x12SIGNAL_KIND_TRACES\x10\x03\x12\x18\n" +
+	"\x14SIGNAL_KIND_PROFILES\x10\x04*W\n" +
+	"\x0fPayloadEncoding\x12 \n" +
+	"\x1cPAYLOAD_ENCODING_UNSPECIFIED\x10\x00\x12\"\n" +
+	"\x1ePAYLOAD_ENCODING_OTLP_PROTOBUF\x10\x01*\xc2\x01\n" +
 	"\vCommandType\x12\x1c\n" +
 	"\x18COMMAND_TYPE_UNSPECIFIED\x10\x00\x12\x1d\n" +
 	"\x19COMMAND_TYPE_CONFIG_APPLY\x10\x01\x12 \n" +
@@ -1648,7 +1808,7 @@ func file_control_proto_rawDescGZIP() []byte {
 	return file_control_proto_rawDescData
 }
 
-var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 7)
+var file_control_proto_enumTypes = make([]protoimpl.EnumInfo, 9)
 var file_control_proto_msgTypes = make([]protoimpl.MessageInfo, 18)
 var file_control_proto_goTypes = []any{
 	(Profile)(0),              // 0: mbta.v1.Profile
@@ -1656,44 +1816,48 @@ var file_control_proto_goTypes = []any{
 	(ResultLevel)(0),          // 2: mbta.v1.ResultLevel
 	(Codec)(0),                // 3: mbta.v1.Codec
 	(Compression)(0),          // 4: mbta.v1.Compression
-	(CommandType)(0),          // 5: mbta.v1.CommandType
-	(CommandAckCode)(0),       // 6: mbta.v1.CommandAckCode
-	(*Hello)(nil),             // 7: mbta.v1.Hello
-	(*Limits)(nil),            // 8: mbta.v1.Limits
-	(*Credits)(nil),           // 9: mbta.v1.Credits
-	(*HelloAck)(nil),          // 10: mbta.v1.HelloAck
-	(*HelloNak)(nil),          // 11: mbta.v1.HelloNak
-	(*Envelope)(nil),          // 12: mbta.v1.Envelope
-	(*Batch)(nil),             // 13: mbta.v1.Batch
-	(*Result)(nil),            // 14: mbta.v1.Result
-	(*Credit)(nil),            // 15: mbta.v1.Credit
-	(*Close)(nil),             // 16: mbta.v1.Close
-	(*Abort)(nil),             // 17: mbta.v1.Abort
-	(*Redirect)(nil),          // 18: mbta.v1.Redirect
-	(*Ping)(nil),              // 19: mbta.v1.Ping
-	(*Pong)(nil),              // 20: mbta.v1.Pong
-	(*ZstdDict)(nil),          // 21: mbta.v1.ZstdDict
-	(*ControlCommand)(nil),    // 22: mbta.v1.ControlCommand
-	(*ControlCommandAck)(nil), // 23: mbta.v1.ControlCommandAck
-	nil,                       // 24: mbta.v1.Hello.MetaEntry
-	(*TraceContext)(nil),      // 25: mbta.v1.TraceContext
+	(SignalKind)(0),           // 5: mbta.v1.SignalKind
+	(PayloadEncoding)(0),      // 6: mbta.v1.PayloadEncoding
+	(CommandType)(0),          // 7: mbta.v1.CommandType
+	(CommandAckCode)(0),       // 8: mbta.v1.CommandAckCode
+	(*Hello)(nil),             // 9: mbta.v1.Hello
+	(*Limits)(nil),            // 10: mbta.v1.Limits
+	(*Credits)(nil),           // 11: mbta.v1.Credits
+	(*HelloAck)(nil),          // 12: mbta.v1.HelloAck
+	(*HelloNak)(nil),          // 13: mbta.v1.HelloNak
+	(*Envelope)(nil),          // 14: mbta.v1.Envelope
+	(*Batch)(nil),             // 15: mbta.v1.Batch
+	(*Result)(nil),            // 16: mbta.v1.Result
+	(*Credit)(nil),            // 17: mbta.v1.Credit
+	(*Close)(nil),             // 18: mbta.v1.Close
+	(*Abort)(nil),             // 19: mbta.v1.Abort
+	(*Redirect)(nil),          // 20: mbta.v1.Redirect
+	(*Ping)(nil),              // 21: mbta.v1.Ping
+	(*Pong)(nil),              // 22: mbta.v1.Pong
+	(*ZstdDict)(nil),          // 23: mbta.v1.ZstdDict
+	(*ControlCommand)(nil),    // 24: mbta.v1.ControlCommand
+	(*ControlCommandAck)(nil), // 25: mbta.v1.ControlCommandAck
+	nil,                       // 26: mbta.v1.Hello.MetaEntry
+	(*TraceContext)(nil),      // 27: mbta.v1.TraceContext
 }
 var file_control_proto_depIdxs = []int32{
 	0,  // 0: mbta.v1.Hello.profile:type_name -> mbta.v1.Profile
-	24, // 1: mbta.v1.Hello.meta:type_name -> mbta.v1.Hello.MetaEntry
+	26, // 1: mbta.v1.Hello.meta:type_name -> mbta.v1.Hello.MetaEntry
 	1,  // 2: mbta.v1.HelloAck.ack_mode:type_name -> mbta.v1.AckMode
-	8,  // 3: mbta.v1.HelloAck.limits:type_name -> mbta.v1.Limits
-	9,  // 4: mbta.v1.HelloAck.credits:type_name -> mbta.v1.Credits
+	10, // 3: mbta.v1.HelloAck.limits:type_name -> mbta.v1.Limits
+	11, // 4: mbta.v1.HelloAck.credits:type_name -> mbta.v1.Credits
 	4,  // 5: mbta.v1.Envelope.compression:type_name -> mbta.v1.Compression
-	25, // 6: mbta.v1.Batch.trace:type_name -> mbta.v1.TraceContext
-	2,  // 7: mbta.v1.Result.level:type_name -> mbta.v1.ResultLevel
-	5,  // 8: mbta.v1.ControlCommand.type:type_name -> mbta.v1.CommandType
-	6,  // 9: mbta.v1.ControlCommandAck.code:type_name -> mbta.v1.CommandAckCode
-	10, // [10:10] is the sub-list for method output_type
-	10, // [10:10] is the sub-list for method input_type
-	10, // [10:10] is the sub-list for extension type_name
-	10, // [10:10] is the sub-list for extension extendee
-	0,  // [0:10] is the sub-list for field type_name
+	27, // 6: mbta.v1.Batch.trace:type_name -> mbta.v1.TraceContext
+	5,  // 7: mbta.v1.Batch.kind:type_name -> mbta.v1.SignalKind
+	6,  // 8: mbta.v1.Batch.encoding:type_name -> mbta.v1.PayloadEncoding
+	2,  // 9: mbta.v1.Result.level:type_name -> mbta.v1.ResultLevel
+	7,  // 10: mbta.v1.ControlCommand.type:type_name -> mbta.v1.CommandType
+	8,  // 11: mbta.v1.ControlCommandAck.code:type_name -> mbta.v1.CommandAckCode
+	12, // [12:12] is the sub-list for method output_type
+	12, // [12:12] is the sub-list for method input_type
+	12, // [12:12] is the sub-list for extension type_name
+	12, // [12:12] is the sub-list for extension extendee
+	0,  // [0:12] is the sub-list for field type_name
 }
 
 func init() { file_control_proto_init() }
@@ -1707,7 +1871,7 @@ func file_control_proto_init() {
 		File: protoimpl.DescBuilder{
 			GoPackagePath: reflect.TypeOf(x{}).PkgPath(),
 			RawDescriptor: unsafe.Slice(unsafe.StringData(file_control_proto_rawDesc), len(file_control_proto_rawDesc)),
-			NumEnums:      7,
+			NumEnums:      9,
 			NumMessages:   18,
 			NumExtensions: 0,
 			NumServices:   0,

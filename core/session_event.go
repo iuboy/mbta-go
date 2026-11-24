@@ -30,11 +30,13 @@ type SessionEvent struct {
 // OnSession 是可选的会话生命周期回调。nil 表示不观测连接生命周期。
 //
 // 调用时序约定：
-//   - CONNECTED：在 HELLO_ACK 发送、状态机进入 READY 之后触发（早于 RedirectChecker 判定，
-//     也早于任何 BATCH 处理）。被重定向（follower→leader）的连接也会先触发 CONNECTED 再
-//     触发 DISCONNECTED，保证 CONNECTED/DISCONNECTED 严格成对。
-//   - DISCONNECTED：在连接结束（正常 CLOSE、传输错误、ctx 取消）时触发，仅当该连接此前
-//     已认证成功（agentID 非空）。
+//   - CONNECTED：在会话密钥确认（服务端首个成功解密的 data 帧）时触发——早于
+//     该帧的 sink 投递、晚于 HELLO_ACK。重放 HELLO 的会话（不持有临时私钥，
+//     无法产生任何合法 Envelope）永远不会触发 CONNECTED/DISCONNECTED（审查
+//     P1-3：HELLO_ACK 即确认会让重放会话接管在线表与命令路由）。纯命令型
+//     agent（不发数据）在首条数据前不可命令寻址。
+//   - DISCONNECTED：在连接结束（正常 CLOSE、传输错误、ctx 取消）时触发，仅当
+//     该连接此前已密钥确认（与 CONNECTED 严格成对）。
 //
 // 实现必须是线程安全的、非阻塞的：回调在连接处理 goroutine 内同步调用，阻塞会拖死该连接。
 // 重型持久化/网络操作应异步派发。

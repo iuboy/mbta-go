@@ -24,6 +24,9 @@ import (
 )
 
 // CorrelationDeduper 是进程级 LRU 关联去重器（并发安全）。
+//
+// 去重键为 (agentID, correlation) 复合——不同 agent 的相同 correlation 互不影响
+// （此前单键会让多 agent 舰队的同值句柄互相吞掉，审查 P1-4）。
 type CorrelationDeduper struct {
 	mu    sync.Mutex
 	cap   int
@@ -47,12 +50,46 @@ func NewCorrelationDeduper(capacity int, ttl time.Duration) *CorrelationDeduper 
 	}
 }
 
-// Dedup 报告 key 是否首次出现：首次返回 true（放行）并登记；重复或已过期被
-// 淘汰后重新出现也返回 true。空 key 恒 true（不去重语义）。
-func (d *CorrelationDeduper) Dedup(key string) bool {
-	if key == "" {
+// dedupKey 构造内部复合键（\x1f 分隔——correlation 已禁止控制字符，
+// 服务端 MaxBatchCorrelationLen 校验链保证分隔符不冲突）。
+func dedupKey(agentID, correlation string) string {
+	return agentID + "\x1f" + correlation
+}
+
+// Dedup 报告 (agentID, correlation) 是否首次出现：首次返回 true（放行）并登记；
+// 重复或已过期被淘汰后重新出现也返回 true。空 correlation 视为「不去重」
+// （恒放行）——correlation 是可选字段，未携带者的去重责任在应用自身。
+func (d *CorrelationDeduper) Dedup(agentID, correlation string) bool {
+	if correlation == "" {
 		return true
 	}
+	return d.dedup(dedupKey(agentID, correlation))
+}
+
+// Seen 报告 (agentID, correlation) 是否在窗口内（不登记）。
+func (d *CorrelationDeduper) Seen(agentID, correlation string) bool {
+	if correlation == "" {
+		return false
+	}
+	now := time.Now()
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	ts, ok := d.seen[dedupKey(agentID, correlation)]
+	if !ok {
+		return false
+	}
+	return d.ttl <= 0 || now.Sub(ts) < d.ttl
+}
+
+// Len 返回当前登记数。
+func (d *CorrelationDeduper) Len() int {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return len(d.seen)
+}
+
+// dedup 是键已合成的去重实现（Dedup 的内部路径）。
+func (d *CorrelationDeduper) dedup(key string) bool {
 	now := time.Now()
 	d.mu.Lock()
 	defer d.mu.Unlock()
@@ -80,25 +117,4 @@ func (d *CorrelationDeduper) Dedup(key string) bool {
 		d.order.Remove(front)
 	}
 	return true
-}
-
-// Seen 报告 key 是否在窗口内（不登记）。
-func (d *CorrelationDeduper) Seen(key string) bool {
-	if key == "" {
-		return false
-	}
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	ts, ok := d.seen[key]
-	if !ok {
-		return false
-	}
-	return d.ttl <= 0 || time.Since(ts) < d.ttl
-}
-
-// Len 返回当前登记数。
-func (d *CorrelationDeduper) Len() int {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	return len(d.seen)
 }

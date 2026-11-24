@@ -36,9 +36,10 @@ import (
 // --- 服务端 fixture（复用 integration_test.go 的 startServer/waitAddr）---
 
 // benchServerPolicy 是基准用服务端策略。
-// InitialCreditBatches 取 16384：服务端 CREDIT 攒批阈值为 initialB/4（4096 批），
-// 必须低于客户端本地钳制 65536，否则长时间吞吐基准会在客户端额度耗尽后因
-// CREDIT 迟迟不回流而 window_exceeded（初始额度取巨值反而饿死——攒批阈值随它放大）。
+// InitialCreditBatches 取 16384：稳态吞吐基准需要大窗口支撑连续发送（本地钳制
+// 65536 之内）。注：CREDIT 攒批自 2026-11（审查裁决）已改为 100ms 懒定时发放
+// 任意 >0 回收量，此处注释曾按已废止的「阈值 initialB/4」方案解释巨值窗口——
+// 现窗口只服务于连续发送的管线深度，不再承担阈值语义。
 func benchServerPolicy() core.ServerPolicy {
 	return core.ServerPolicy{
 		Profile:              corepb.Profile_PROFILE_INTL,
@@ -385,6 +386,11 @@ func BenchmarkE2E_Handshake_1RTT(b *testing.B) {
 // BenchmarkE2E_RawSendBatch_Throughput 协议路径稳态吞吐（自包含 harness）：
 // 每迭代 = codec 编码 + Batch 编码 + SealEnvelope + data stream 帧写。
 // 小 batch（1 signal × 256B），MB/s 口径为未压缩 batch wire 字节。
+//
+// credit 节流（审查 P2-12 修复）：raw harness 此前不跟踪 credit——全速突发下
+// 服务端并发满时批次被弃置 / 连接被关（实测间歇性失败，症状 a/b）。现按
+// 「在途 ≤ rawCreditWindow」节流：以服务端 RESULT 帧计数为确认口径，超窗短暂
+// 让路等待服务端 CREDIT 回流——与真实发送方的 credit 纪律一致。
 func BenchmarkE2E_RawSendBatch_Throughput(b *testing.B) {
 	addr, sink := startBenchServer(b)
 	c := benchRawClient(b, addr)
@@ -399,10 +405,19 @@ func BenchmarkE2E_RawSendBatch_Throughput(b *testing.B) {
 	b.SetBytes(int64(n))
 	b.ReportAllocs()
 	b.ResetTimer()
+	sent := int64(1) // warmup 已发 1
+	const rawCreditWindow = 512
 	for b.Loop() {
+		// 在途 = 已发 − 服务端已回 RESULT；超窗让路（CREDIT 100ms 攒批回流）。
+		if !waitCond(5*time.Second, func() bool {
+			return sent-c.results.Load() < rawCreditWindow
+		}) {
+			b.Fatalf("credit starved: sent=%d acked=%d（服务端 CREDIT 未回流）", sent, c.results.Load())
+		}
 		if _, _, err := c.sendBatch(sb); err != nil {
 			b.Fatal(err)
 		}
+		sent++
 	}
 	b.StopTimer()
 	// 稳态哨兵：≥99% 样本被服务端消费。全量断言过严——单连接硬突发下服务端
@@ -417,6 +432,11 @@ func BenchmarkE2E_RawSendBatch_Throughput(b *testing.B) {
 
 // BenchmarkE2E_FacadeSendBatch_Throughput 完整 client 栈稳态吞吐：
 // facade SendBatch（codec+seal+credit 账本+多流写）小 batch 循环。
+//
+// credit 压力退避（审查 P2-12 修复）：SendBatch 在额度耗尽时返回
+// window_exceeded——这是模型 B 的契约（服务端 100ms 攒批 CREDIT 回流前额度
+// 不可用），此前 b.Fatal 使基准在突发下间歇性崩溃。按退避重试（1ms 起步指数
+// 退避，8ms 封顶）保持发送节奏贴近稳态吞吐。
 func BenchmarkE2E_FacadeSendBatch_Throughput(b *testing.B) {
 	addr, sink := startBenchServer(b)
 	client := benchFacadeClient(b, addr)
@@ -428,8 +448,19 @@ func BenchmarkE2E_FacadeSendBatch_Throughput(b *testing.B) {
 	b.ReportAllocs()
 	b.ResetTimer()
 	for b.Loop() {
-		if _, err := client.SendBatch(context.Background(), sb); err != nil {
-			b.Fatal(err)
+		backoff := time.Millisecond
+		for {
+			if _, err := client.SendBatch(context.Background(), sb); err != nil {
+				if core.CodeNumOf(err) == core.CodeWindowExceeded {
+					time.Sleep(backoff)
+					if backoff *= 2; backoff > 8*time.Millisecond {
+						backoff = 8 * time.Millisecond
+					}
+					continue
+				}
+				b.Fatal(err)
+			}
+			break
 		}
 	}
 	b.StopTimer()

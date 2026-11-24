@@ -126,7 +126,7 @@ TCP 层没有空闲超时机制（OS keepalive 只能杀死死链路，活着的
 
 | 参数 | 取值 | 说明 |
 |------|------|------|
-| 并发处理 BATCH（每连接） | 8 | 超出并发上限的新 BATCH → `RESULT(released, server_draining)` + retry_hint（不拆连接） |
+| 并发处理 BATCH（每连接） | 8 | 并发满时**背压阻塞**（等待槽位，受连接 ctx 约束）而非拒绝——可靠通道的发送速率由 credit（模型 B）约束，并发槽只约束处理并行度；直拒会把攒批突发变成大规模 released 重投（2026-11 裁决，废止本表原「released(server_draining)」语义） |
 | DGRAM 并发槽 / 速率限 | 不适用 | 本 binding 无 DGRAM（§5） |
 | sink 队列 / reaper / drain | core 默认 | 见 core §5、§10 |
 

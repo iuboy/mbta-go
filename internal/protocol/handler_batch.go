@@ -11,9 +11,17 @@ package protocol
 
 import (
 	"context"
+	"fmt"
 	"log/slog"
+	"slices"
 	"sync"
 	"time"
+
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+	metricspb "go.opentelemetry.io/proto/slim/otlp/metrics/v1"
+	profilespb "go.opentelemetry.io/proto/slim/otlp/profiles/v1development"
+	tracepb "go.opentelemetry.io/proto/slim/otlp/trace/v1"
+	"google.golang.org/protobuf/proto"
 
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
@@ -64,38 +72,6 @@ func (h *CoreHandler) flushPending() {
 	}
 }
 
-// rejectAtCapacity 是 batchSem 满的 grant 化直拒：占位 → 扣额度 → Settle(released)。
-// 客户端已为该 seq 扣除额度——Settle 的回收保证守恒闭环（终态环同时记录，
-// 客户端同 seq 重试得到幂等回执而非重新投递）。
-func (h *CoreHandler) rejectAtCapacity(ctx context.Context, payload []byte) {
-	var env core.Envelope
-	if core.Decode(payload, &env) != nil {
-		return // 无法定夺 seq：静默丢弃（客户端重发兜底）
-	}
-	seq := env.GetSeq()
-	ar := h.credit.Admit(seq)
-	switch ar.Decision {
-	case core.AdmitAccept:
-		send := h.sender(ctx)
-		if cerr := ar.Grant.Consume(int64(len(payload))); cerr != nil {
-			h.abort(ctx, core.CodeWindowExceeded, "credit exhausted")
-			return
-		}
-		ar.Grant.Settle(send, corepb.ResultLevel_RESULT_LEVEL_RELEASED,
-			core.CodeServerDraining, 1000, int64(len(payload)))
-		h.maybeScheduleFlush()
-	case core.AdmitDuplicate, core.AdmitTerminalHit:
-		// 常规回执路径已覆盖；capacity 直拒不重复处理。
-	case core.AdmitBelowUnknown:
-		// 与 processBatch 对齐（宁重发不吞数据）：环外旧 seq 也回执 released，
-		// 否则 sem-full 时到达的陈旧重发无任何应答，客户端白等满 AckTimeout。
-		h.sendResult(ctx, &core.Result{RefSeq: env.GetSeq(),
-			Level: corepb.ResultLevel_RESULT_LEVEL_RELEASED, Code: core.CodeInternal})
-	default:
-		h.abort(ctx, core.CodeWindowExceeded, "invalid seq")
-	}
-}
-
 // releaseStuck 回收 AddedAt 早于 age 的在途项（reaper + Handle 收尾）。
 // ForceSettle 与 grant.Settle 共享防双回收守卫（terminal 环已命中即跳过额度）。
 // 观测语义（imhk 复盘）：逐条 DEBUG 留 seq 明细，循环结束一条 WARN 汇总
@@ -125,67 +101,155 @@ func (h *CoreHandler) releaseStuck(ctx context.Context, code uint32, age time.Du
 	h.maybeScheduleFlush()
 }
 
+// decodedBatch 是 decodeAndValidate 的产出：两种模型恰一填充。
+//   - 旧模型（Batch.encoding 零值）：sb 非 nil（已解码并 sb.Validate），batchWire
+//     为解密后的 Batch 消息编码（Raw 供给路径）；
+//   - OTLP 直通：otlp 非 nil（具体类型按 batch.Kind 断言），payload 为 OTLP Data
+//     消息的原始 protobuf 字节（Raw 供给可逐字节转发，未知字段保留）。
+type decodedBatch struct {
+	batch     *core.Batch
+	sb        *core.SignalBatch
+	otlp      proto.Message
+	batchWire []byte
+	payload   []byte
+}
+
 // decodeAndValidate 是 BATCH/DGRAM 共享的解码校验管线（单一清单，消除双路径
-// 手抄漂移：DGRAM 此前缺 TTL/events 上限且尺寸检查次序在解码后）。
-// 返回错误码 0=通过；否则调用方按各自语义处置（BATCH=Settle(REJECTED)，DGRAM=静默丢）。
-// decodeAndValidate 接受调用方已解码的 Envelope（processBatch 需先拿 seq 做准入
-// 占位——占位先于解密是设计次序；此处不重复解析）。
+// 手抄漂移）。返回 nil + 错误码 0=通过；否则调用方按各自语义处置
+// （BATCH=Settle(REJECTED)，DGRAM=静默丢）。
 //
 // SignalBatch 解码与 sb.Validate() 在此接线（P1-2 审查裁决）：signal_type 闭合
 // 枚举、属性条数/字段长度/控制字符、trace 上下文全部在协议入口拦截——不可信
 // 数据不再直达 sink；实际解码条数上限（非客户端自报 events_count）在此收紧。
-// 解码结果贯穿返回，makeEvent 不再二次解码（此前的静默吞错使 Decoded=nil
-// 仍回 accepted——数据丢失伪装成投递成功）。
-func (h *CoreHandler) decodeAndValidate(env *core.Envelope, frameType uint8) (*core.Batch, *core.SignalBatch, []byte, uint32) {
+// OTLP 直通路径的等价拦截在 core.DecodePayload（结构限流 + signal_count 交叉
+// 核对 + 属性 key 校验）。
+func (h *CoreHandler) decodeAndValidate(env *core.Envelope, frameType uint8) (*decodedBatch, uint32) {
 	keys := h.keys.Load()
 	if keys == nil {
-		return nil, nil, nil, core.CodeInternal // 未握手（防御；binding 保证 Ready 前不投递）
+		return nil, core.CodeInternal // 未握手（防御；binding 保证 Ready 前不投递）
 	}
 	if exp := h.expiresAt.Load(); exp > 0 && time.Now().Unix() > exp {
-		return nil, nil, nil, core.CodeServerDraining // 会话过期：客户端应重连
+		return nil, core.CodeServerDraining // 会话过期：客户端应重连
 	}
 	batchWire, err := core.OpenEnvelope(frameType, h.getSessionID(), keys, h.config.Zdict, env)
 	if err != nil {
 		// 解压超限（decompress_limit）与解密失败分开归因：统一计入
 		// DecryptFailures 会把「合法大批超解压天花板」误导向密钥/会话排查方向。
 		if core.CodeNumOf(err) == core.CodeDecompressLimit {
-			return nil, nil, nil, core.CodeDecompressLimit
+			return nil, core.CodeDecompressLimit
 		}
 		h.metrics.DecryptFailures().Inc()
-		return nil, nil, nil, core.CodeEnvelopeOpenFail
+		return nil, core.CodeEnvelopeOpenFail
 	}
+	// AEAD 校验通过 = 对端持有会话密钥：会话确认点（审查 P1-3）。放在模型分流
+	// 之前——即使后续内容校验拒绝（batch_invalid），密钥持有也已被证明。
+	h.confirmSessionKeys()
 	if int64(len(batchWire)) > int64(h.config.Policy.MaxBatchBytes) {
-		return nil, nil, nil, core.CodeBatchTooLarge
+		return nil, core.CodeBatchTooLarge
 	}
 	var batch core.Batch
 	if err := core.Decode(batchWire, &batch); err != nil {
-		return nil, nil, nil, core.CodeBatchInvalid
+		return nil, core.CodeBatchInvalid
 	}
 	if batch.GetSeq() != env.GetSeq() {
-		return nil, nil, nil, core.CodeBatchInvalid
+		return nil, core.CodeBatchInvalid
 	}
 	if len(batch.GetCorrelation()) > core.MaxBatchCorrelationLen {
-		return nil, nil, nil, core.CodeBatchInvalid
+		return nil, core.CodeBatchInvalid
+	}
+
+	d := &decodedBatch{batch: &batch, batchWire: batchWire}
+	switch batch.GetEncoding() {
+	case 0: // 旧模型（批次 1 共存期缺省）
+		if err := validateLegacyBatchFields(&batch); err != nil {
+			return nil, core.CodeBatchInvalid
+		}
+		sb, err := h.decodeSignalBatch(batch.GetPayload())
+		if err != nil {
+			return nil, core.CodeBatchInvalid
+		}
+		if err := validateLegacyDecoded(&batch, sb); err != nil {
+			return nil, core.CodeBatchInvalid
+		}
+		d.sb = sb
+		return d, 0
+	case core.PayloadEncodingOTLPProtobuf: // OTLP 直通
+		if batch.GetKind() == core.SignalKindProfiles && !h.negotiatedProfileCap() {
+			// profiles 能力未协商：直通该 kind = 对端越权（与未协商收 DICT 同面）。
+			return nil, core.CodeBatchInvalid
+		}
+		m, err := core.DecodePayload(batch.GetKind(), batch.GetEncoding(),
+			batch.GetSignalCount(), batch.GetProfilesDevVersion(), batch.GetPayload(), core.PayloadLimits{})
+		if err != nil {
+			return nil, core.CodeBatchInvalid
+		}
+		d.otlp = m
+		d.payload = batch.GetPayload()
+		return d, 0
+	default:
+		return nil, core.CodeBatchInvalid
+	}
+}
+
+// validateLegacyBatchFields 校验旧模型 Batch 的直通字段置零约定与 events 上限。
+func validateLegacyBatchFields(batch *core.Batch) error {
+	if batch.GetKind() != 0 || batch.GetSignalCount() != 0 || batch.GetProfilesDevVersion() != 0 {
+		// 直通字段与零 encoding 并发是编码违约（对端拼装错误或故意混淆）。
+		return core.NewError(core.ErrCodeBatchInvalid, "passthrough fields set on legacy batch")
 	}
 	if int(batch.GetEventsCount()) > maxBatchEvents {
-		return nil, nil, nil, core.CodeBatchInvalid
+		return core.NewError(core.ErrCodeBatchInvalid, fmt.Sprintf("events_count exceeds max %d", maxBatchEvents))
 	}
-	sb, err := h.decodeSignalBatch(batch.GetPayload())
-	if err != nil {
-		return nil, nil, nil, core.CodeBatchInvalid
-	}
+	return nil
+}
+
+// validateLegacyDecoded 校验解码后的 SignalBatch（条数上限 + 内容校验 + trace）。
+func validateLegacyDecoded(batch *core.Batch, sb *core.SignalBatch) error {
 	if len(sb.Signals) > maxBatchEvents {
-		return nil, nil, nil, core.CodeBatchInvalid
+		return core.NewError(core.ErrCodeBatchInvalid, fmt.Sprintf("decoded signals exceed max %d", maxBatchEvents))
 	}
 	if err := sb.Validate(); err != nil {
-		return nil, nil, nil, core.CodeBatchInvalid
+		return err
 	}
 	if tc := batch.GetTrace(); tc != nil {
-		if err := core.ValidateBatchTraceContext(tc); err != nil {
-			return nil, nil, nil, core.CodeBatchInvalid
-		}
+		return core.ValidateBatchTraceContext(tc)
 	}
-	return &batch, sb, batchWire, 0
+	return nil
+}
+
+// negotiatedProfileCap 报告 profiles 能力是否在本连接协商选中（kind=PROFILES 门禁）。
+func (h *CoreHandler) negotiatedProfileCap() bool {
+	v := h.negCaps.Load()
+	if v == nil {
+		return false
+	}
+	caps, ok := v.([]string)
+	return ok && slices.Contains(caps, core.CapProfiles)
+}
+
+// confirmSessionKeys 是会话确认点（首个成功解密的 data 帧触发，单次）：派发
+// SessionConnected 并注册命令通道——能封装通过 AEAD 校验的 Envelope 即证明持有
+// 会话密钥，重放 HELLO（无密钥）的会话永远到不了这里（审查 P1-3 半解）。
+
+// confirmSessionKeys 是会话确认点（首个成功解密的 data 帧触发，单次）：派发
+// SessionConnected 并注册命令通道——能封装通过 AEAD 校验的 Envelope 即证明持有
+// 会话密钥，重放 HELLO（无密钥）的会话永远到不了这里（审查 P1-3 半解）。
+func (h *CoreHandler) confirmSessionKeys() {
+	if !h.keyConfirmed.CompareAndSwap(false, true) {
+		return
+	}
+	agentID := h.getAgentID()
+	// 控制命令通道注册：密钥确认即登记（能力协商通过才注册；未协商时告警，
+	// 便于观察混合舰队中旧 agent 的覆盖情况）。
+	h.registerCommandChannel(agentID)
+	if h.config.OnSession != nil {
+		h.config.OnSession(core.SessionEvent{
+			Type:       core.SessionConnected,
+			AgentID:    agentID,
+			SessionID:  string(h.getSessionID()),
+			RemoteAddr: h.tr.RemoteAddr(),
+		})
+	}
 }
 
 // processBatch 处理可靠 BATCH。
@@ -237,7 +301,7 @@ func (h *CoreHandler) processBatch(ctx context.Context, payload []byte) {
 	}
 
 	// 共享解码校验管线（Envelope 已在准入阶段解码，不重复解析）。
-	batch, sb, batchWire, code := h.decodeAndValidate(&env, core.TypeBatch)
+	d, code := h.decodeAndValidate(&env, core.TypeBatch)
 	if code != 0 {
 		if code == core.CodeInternal {
 			grant.Release() // 未定夺内容：占位释放，无 wire 动作
@@ -252,15 +316,15 @@ func (h *CoreHandler) processBatch(ctx context.Context, payload []byte) {
 		h.maybeScheduleFlush()
 		return
 	}
-	grant.Backfill(batch.GetCorrelation())
+	grant.Backfill(d.batch.GetCorrelation())
 
-	h.deliver(ctx, grant, batch, sb, batchWire, frameBytes)
+	h.deliver(ctx, grant, d, frameBytes)
 }
 
 // deliver 投递到 sink 并完成 RESULT 生命周期。
 // 两个分支统一为 enqueue-then-settle：入队成功才发终态 accepted——
 // 「先 ACK 后入队、队列满静默丢数据」在顺序上不可再发生。
-func (h *CoreHandler) deliver(ctx context.Context, grant *core.SettleGrant, batch *core.Batch, sb *core.SignalBatch, batchWire []byte, frameBytes int64) {
+func (h *CoreHandler) deliver(ctx context.Context, grant *core.SettleGrant, d *decodedBatch, frameBytes int64) {
 	send := h.sender(ctx)
 
 	if h.config.SinkHandler == nil {
@@ -270,7 +334,7 @@ func (h *CoreHandler) deliver(ctx context.Context, grant *core.SettleGrant, batc
 	}
 
 	durable := h.config.Policy.AckMode == corepb.AckMode_ACK_MODE_DURABLE
-	if !h.enqueueSink(grant, batch, sb, batchWire, frameBytes, durable) {
+	if !h.enqueueSink(grant, d, frameBytes, durable) {
 		// 队列满/收尾：released（客户端以新 seq 重投）。
 		grant.Settle(send, corepb.ResultLevel_RESULT_LEVEL_RELEASED, core.CodeServerDraining, 1000, frameBytes)
 		h.maybeScheduleFlush()
@@ -313,18 +377,19 @@ func (h *CoreHandler) processDatagram(payload []byte) {
 	if core.Decode(payload, &denv) != nil {
 		return
 	}
-	batch, sb, batchWire, code := h.decodeAndValidate(&denv, core.TypeDgram)
+	d, code := h.decodeAndValidate(&denv, core.TypeDgram)
 	if code != 0 {
 		return // DGRAM 失败一律静默丢弃
 	}
 	// 解压后计量补扣：入口按压缩后 wire 字节扣桶，高压缩比 payload（如 8MB 全零
 	// 压至 ~30KB）会让 wire 计量下的实际解压吞吐失真（8MB/s 预算 → 2.2GB/s 实际）。
 	// 差额允许记负（负债压低未来可用额度），真实成本由此回归桶计量。
-	if extra := int64(len(batchWire)) - int64(len(payload)); extra > 0 {
+	// 解密后 Batch 消息体（两种模型同义——OTLP payload 也在 Batch 消息内）：
+	if extra := int64(len(d.batchWire)) - int64(len(payload)); extra > 0 {
 		h.dgramCharge(extra)
 	}
 	if h.config.SinkHandler != nil {
-		ev := h.makeEvent(batch, sb, batchWire)
+		ev := h.makeEvent(d)
 		h.callHandler(h.sinkCtx, ev, func(core.Outcome) {}) // at-most-once：done 无 wire 语义
 	}
 }
@@ -421,27 +486,56 @@ func (h *CoreHandler) makeDone(grant *core.SettleGrant, durable bool) func(core.
 	}
 }
 
-// makeEvent 构造 BatchEvent（按 SinkOptions 供给 Raw/Decoded）。
-// sb 由 decodeAndValidate 解码并校验后贯穿传入——本函数不再解码，
-// 消除「解码失败静默得 Decoded=nil 仍回 accepted」的数据丢失伪装路径。
-// raw 是解密后的 batch 消息编码（Batch wire）。
-func (h *CoreHandler) makeEvent(batch *core.Batch, sb *core.SignalBatch, raw []byte) core.BatchEvent {
+// makeEvent 构造 BatchEvent（decodedBatch 贯穿传入——本函数不再解码，消除
+// 「解码失败静默得 Decoded=nil 仍回 accepted」的数据丢失伪装路径）。
+// 按模型供给：旧模型 Raw/Decoded 按 SinkOptions 恰一；直通恒填类型化字段，
+// Raw = OTLP payload 原始字节（SinkOptions.Raw 时可逐字节转发）。
+func (h *CoreHandler) makeEvent(d *decodedBatch) core.BatchEvent {
+	batch := d.batch
 	ev := core.BatchEvent{
 		Agent: h.getAgentID(),
 		Meta: core.BatchMeta{
-			Seq:         batch.GetSeq(),
-			Correlation: batch.GetCorrelation(),
-			EventsCount: int(batch.GetEventsCount()),
-			ReceivedAt:  time.Now(),
-			Trace:       batch.GetTrace(),
+			Seq:                batch.GetSeq(),
+			Correlation:        batch.GetCorrelation(),
+			EventsCount:        int(batch.GetEventsCount()),
+			ReceivedAt:         time.Now(),
+			Trace:              batch.GetTrace(),
+			Kind:               batch.GetKind(),
+			Encoding:           batch.GetEncoding(),
+			ProfilesDevVersion: batch.GetProfilesDevVersion(),
 		},
 	}
+	if d.otlp != nil { // OTLP 直通
+		switch t := d.otlp.(type) {
+		case *logspb.LogsData:
+			ev.Logs = t
+		case *metricspb.MetricsData:
+			ev.Metrics = t
+		case *tracepb.TracesData:
+			ev.Traces = t
+		case *profilespb.ProfilesData:
+			ev.Profiles = t
+		}
+		ev.Meta.SignalCount = signalCountOf(d.otlp)
+		ev.Raw = d.payload
+		return ev
+	}
+	// 旧模型
+	ev.Meta.SignalCount = len(d.sb.Signals)
 	if h.config.SinkOpts.Raw {
-		ev.Raw = raw
+		ev.Raw = d.batchWire
 	} else {
-		ev.Decoded = sb
+		ev.Decoded = d.sb
 	}
 	return ev
+}
+
+// signalCountOf 返回直通消息的实际记录数（makeEvent 填 Meta 用；d.otlp 已通过
+// DecodePayload 的 kind 校验，类型必然匹配）。
+func signalCountOf(m proto.Message) int {
+	kind, _ := core.KindOf(m)
+	n, _ := core.CountOtlpRecords(kind, m)
+	return n
 }
 
 // decodeSignalBatch 按协商 codec 解码 SignalBatch。

@@ -8,6 +8,11 @@ package core
 import (
 	"context"
 	"time"
+
+	logspb "go.opentelemetry.io/proto/slim/otlp/logs/v1"
+	metricspb "go.opentelemetry.io/proto/slim/otlp/metrics/v1"
+	profilespb "go.opentelemetry.io/proto/slim/otlp/profiles/v1development"
+	tracepb "go.opentelemetry.io/proto/slim/otlp/trace/v1"
 )
 
 // SinkOptions 是 sink handler 注册时声明的供给偏好。
@@ -21,18 +26,36 @@ type SinkOptions struct {
 type BatchMeta struct {
 	Seq         uint64        // batch 的 wire 序号（与 RESULT.ref_seq 对应）
 	Correlation string        // 发送方对账句柄（Batch.correlation 原样透传）
-	EventsCount int           // 事件数（Raw 供给路径不解码即知规模）
+	EventsCount int           // 事件数（Raw 供给路径不解码即知规模；旧模型）
 	ReceivedAt  time.Time     // 服务端收到该 batch 的时刻
-	Trace       *TraceContext // 可选 batch 级 trace（trace_context 能力）
+	Trace       *TraceContext // 可选 batch 级 trace（trace_context 能力；旧模型）
+
+	// —— OTLP 直通（Batch.encoding = OTLP_PROTOBUF 时填充；旧模型为零值）——
+	Kind               SignalKind // payload 承载的 OTLP 信号种类
+	Encoding           PayloadEncoding
+	SignalCount        int    // 实际解码的记录/数据点/Span/Profile 条数
+	ProfilesDevVersion uint32 // kind=PROFILES 时的 OTLP Profiles development version
 }
 
 // BatchEvent 是投递给 handler 的一个 batch。
-// Raw/Decoded 按 SinkOptions 恰一供给（另一个为 nil）。
+//
+// 按模型恰一路径供给：
+//   - 旧模型（Batch.encoding 零值）：Decoded/Raw 按 SinkOptions 恰一供给
+//     （另一个为 nil；Raw = 解密后的 Batch 消息编码）；
+//   - OTLP 直通：Logs/Metrics/Traces/Profiles 中与 Meta.Kind 对应者非 nil，
+//     其余为 nil；Raw = OTLP Data 消息的原始 protobuf 字节（SinkOptions.Raw
+//     时可逐字节转发——未知字段保留）。
 type BatchEvent struct {
-	Agent   string       // 发送方 agent 身份（HELLO.agent_id）
-	Meta    BatchMeta    // 投递元信息
+	Agent string    // 发送方 agent 身份（HELLO.agent_id）
+	Meta  BatchMeta // 投递元信息
+	// —— 旧模型 ——
 	Decoded *SignalBatch // 解码后的 SignalBatch（SinkOptions.Raw=false 时非 nil）
-	Raw     []byte       // 解密后的 batch 消息编码字节（SinkOptions.Raw=true 时非 nil）
+	Raw     []byte       // 原始字节（见上：旧模型 = Batch 消息编码；直通 = OTLP payload）
+	// —— OTLP 直通（与 Meta.Kind 对应者非 nil）——
+	Logs     *logspb.LogsData
+	Metrics  *metricspb.MetricsData
+	Traces   *tracepb.TracesData
+	Profiles *profilespb.ProfilesData
 }
 
 // OutcomeLevel 是投递结果级别（wire 语义见 ResultLevel）。

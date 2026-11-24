@@ -256,6 +256,17 @@ Client                                          Server
 - 分配器 MUST 服务端级共享（跨连接复用）——无票据/票据丢失的重连同样获得新的更高 epoch，杜绝低 epoch 围栏死锁。
 - `stale_epoch` 码首版预留（无跨连接 seq 去重，不可达）；一旦启用，对客户端是连接级致命（ABORT 重连，不可逐批重试）。
 
+### 3.4a 会话确认（规范性）
+
+- HELLO 可被原样重放（HELLO 的 transcript 与 proof 均可从流量重建；重放者不持有
+  临时私钥，无法封装通过 AEAD 校验的任何 Envelope）。因此服务端 MUST NOT 在
+  HELLO_ACK 发出时触发任何以「认证完成」为前提的本地动作——包括会话生命周期
+  事件（SessionConnected）与运维命令路由注册。
+- 会话确认点 = 服务端首个成功解密的 data 帧（AEAD 校验通过即证明对端持有
+  c2s_key）。确认前的重放会话：不产生会话事件、不注册命令路由（连接槽位与
+  pre-auth 策略照常约束它）。
+- 已确认连接重放 HELLO 仍按 §3.5 拒绝（HELLO after handshake）。
+
 ### 3.5 HELLO_NAK 语义
 
 - 未认证阶段的 NAK 在认证维度只允许单一代码 `auth_failed`（token 过期等原因合并其中），detail 对未认证方不透传——防 agent/token 枚举 oracle。

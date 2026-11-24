@@ -82,21 +82,34 @@ func (g *gatedTransport) DataQuiescent() bool {
 type resultLog struct {
 	mu     sync.Mutex
 	levels map[uint64][]string
+	corr   map[uint64]string
 	notify chan struct{} // 每次回调发一次信号（缓冲 1）
 }
 
 func newResultLog() *resultLog {
-	return &resultLog{levels: make(map[uint64][]string), notify: make(chan struct{}, 1)}
+	return &resultLog{
+		levels: make(map[uint64][]string),
+		corr:   make(map[uint64]string),
+		notify: make(chan struct{}, 1),
+	}
 }
 
-func (l *resultLog) add(seq uint64, level string, _ uint32, _ string) {
+func (l *resultLog) add(seq uint64, level string, _ uint32, correlation string) {
 	l.mu.Lock()
 	l.levels[seq] = append(l.levels[seq], level)
+	l.corr[seq] = correlation
 	l.mu.Unlock()
 	select {
 	case l.notify <- struct{}{}:
 	default:
 	}
+}
+
+// correlationOf 返回 seq 最近一次回调携带的 correlation 回显。
+func (l *resultLog) correlationOf(seq uint64) string {
+	l.mu.Lock()
+	defer l.mu.Unlock()
+	return l.corr[seq]
 }
 
 // lastLevel 返回 seq 最近一次回调的 level；没有回调返回空串。

@@ -13,6 +13,11 @@ type SendConfig struct {
 	// batch 不携带 batch 级 trace（混装多 trace 场景应保持 nil，改用 SignalRecord
 	// 的 per-signal trace 字段）。
 	TraceContext *TraceContext
+	// Correlation 是 batch 的对账句柄（Batch.correlation，proto field 2）：服务端
+	// 原样回显到 RESULT.Correlation 与 sink 的 BatchMeta.Correlation。跨连接
+	// at-least-once 收敛的约定幂等键——发送方为重投批次携带恒定值，接收方按
+	// (agent, correlation) 去重（见 [CorrelationDeduper]）。空串 = 不携带。
+	Correlation string
 }
 
 // SendOption 是发送类 API 的 per-call 选项，参照 ClientOption 的函数式选项范式。
@@ -39,6 +44,18 @@ func WithTraceContext(tc *TraceContext) SendOption {
 			return
 		}
 		sc.TraceContext = proto.Clone(tc).(*TraceContext)
+	}
+}
+
+// WithCorrelation 携带 batch 对账句柄（Batch.correlation）。服务端不解释不存储，
+// 原样回显到 RESULT.Correlation 与 sink 的 BatchMeta.Correlation。
+//
+// 用途：跨连接 at-least-once 收敛（spec §11.6）——RESULT 丢失、连接中断或 released
+// 重投时，发送方以恒定 correlation 重发，接收方按 (agent, correlation) 幂等去重
+// （参考 [NewCorrelationDeduper]）。空串（默认）= 不携带。
+func WithCorrelation(id string) SendOption {
+	return func(sc *SendConfig) {
+		sc.Correlation = id
 	}
 }
 

@@ -9,6 +9,8 @@ import (
 	"github.com/iuboy/mbta-go/core"
 	corepb "github.com/iuboy/mbta-go/corepb"
 	"github.com/iuboy/mbta-go/internal/binding"
+	"google.golang.org/protobuf/proto"
+
 	"github.com/iuboy/mbta-go/internal/protocol"
 	"github.com/quic-go/quic-go"
 )
@@ -355,6 +357,13 @@ func (c *Client) SendBatch(ctx context.Context, signalBatch *core.SignalBatch, o
 // 路径（消耗 credit、有 RESULT 反馈）——语义与直接调用 SendBatch 一致。
 func (c *Client) SendDatagram(ctx context.Context, signalBatch *core.SignalBatch, opts ...core.SendOption) (uint64, error) {
 	return c.core.SendDatagram(ctx, signalBatch, opts...)
+}
+
+// SendOTLP 以 OTLP 直通路径发送一个 OTLP Data 消息（LogsData/MetricsData/
+// TracesData/ProfilesData 之一；可靠 BATCH，返回分配的 seq）。详见
+// [protocol.CoreClient.SendOTLP]。
+func (c *Client) SendOTLP(ctx context.Context, msg proto.Message, opts ...core.SendOption) (uint64, error) {
+	return c.core.SendOTLP(ctx, msg, opts...)
 }
 
 // SetResultHandler 注册结果回调：服务端 RESULT（accepted/durable/rejected/released）

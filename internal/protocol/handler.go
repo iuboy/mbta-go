@@ -99,12 +99,17 @@ type CoreHandler struct {
 	tr     Transport
 	config HandlerConfig
 
-	sm            *core.ServerMachine
-	metrics       core.Metrics
-	agentID       string
-	sessionID     []byte
-	handshakeMu   sync.RWMutex
-	authed        atomic.Bool
+	sm          *core.ServerMachine
+	metrics     core.Metrics
+	agentID     string
+	sessionID   []byte
+	handshakeMu sync.RWMutex
+	authed      atomic.Bool
+	// keyConfirmed 是会话密钥确认标记：首个成功解密的 data 帧置位（审查 P1-3
+	// 半解）。HELLO 可被原样重放（重放者无临时私钥，无法封装任何合法 Envelope），
+	// HELLO_ACK 发出即视为已认证会让重放会话接管 SessionConnected/命令路由——
+	// 两者的派发点全部移到密钥确认处。
+	keyConfirmed  atomic.Bool
 	expiresAt     atomic.Int64
 	helloFailures atomic.Int32
 
@@ -203,13 +208,16 @@ func (h *CoreHandler) Handle(ctx context.Context) error {
 	defer func() {
 		// 命令注册表注销独立于 OnSession：必须无条件发生于已认证连接
 		// （防止幽灵路由）。重连竞态由 unregister 的指向检查保护。
-		if h.config.Commands != nil && h.authed.Load() {
+		// 守卫用 keyConfirmed（非 authed）：重放会话（authed 但无密钥）不曾注册，
+		// 也不得触发 DISCONNECTED——CONNECTED/DISCONNECTED 严格成对（两者都以
+		// 密钥确认为前提，审查 P1-3）。
+		if h.config.Commands != nil && h.keyConfirmed.Load() {
 			h.config.Commands.unregister(h.getAgentID(), h)
 		}
-		// DISCONNECTED 仅对已认证连接派发（SessionEvent 契约：表示「已认证
-		// agent」的连接结束）——pre-auth 扫描器的空 agentID 事件会污染消费方
-		// 的连接表/告警统计，与上方 unregister 的 authed 守卫对称。
-		if h.config.OnSession != nil && h.authed.Load() {
+		// DISCONNECTED 仅对已密钥确认的连接派发（SessionEvent 契约：表示「已认证
+		// agent」的连接结束）——pre-auth/重放会话的事件会污染消费方的连接表/告警
+		// 统计，与上方 unregister 的守卫对称。
+		if h.config.OnSession != nil && h.keyConfirmed.Load() {
 			h.config.OnSession(core.SessionEvent{
 				Type:       core.SessionDisconnected,
 				AgentID:    h.getAgentID(),
@@ -508,21 +516,15 @@ func (h *CoreHandler) handleHello(ctx context.Context, payload []byte) error {
 	if am, ok := h.tr.(AuthMarker); ok {
 		am.MarkAuthed()
 	}
-	// 控制命令通道注册：READY 即登记，使 OnSession(CONNECTED) 的接收方
-	// 立即可向该 agent 下发命令。仅当注册表注入且协商了能力。
-	h.registerCommandChannel(hello.GetAgentId())
-
+	// 会话确认（SessionConnected 事件 / 命令通道注册）不在 HELLO_ACK 发出时触发：
+	// HELLO 可被原样重放（重放者无临时私钥），此时确认会让重放会话接管该 agent
+	// 的命令路由与在线表（审查 P1-3 实测：COMMAND 投递到重放会话）。确认点移到
+	// 首个成功解密的 data 帧（[CoreHandler.confirmSessionKeys]）——能封装通过
+	// AEAD 校验的 Envelope 即证明持有会话密钥。代价：纯命令型 agent（不发数据）
+	// 在首条数据前不可命令寻址——参考实现的所有 agent 持续发送遥测，实际影响
+	// 仅限重放窗口的消除。
 	slog.Info("handshake completed", "agent", core.SanitizeForLog(hello.GetAgentId()),
 		"session", string(h.getSessionID()), "epoch", h.epoch, "profile", core.ProfileName(hello.GetProfile()))
-
-	if h.config.OnSession != nil {
-		h.config.OnSession(core.SessionEvent{
-			Type:       core.SessionConnected,
-			AgentID:    hello.GetAgentId(),
-			SessionID:  string(h.getSessionID()),
-			RemoteAddr: h.tr.RemoteAddr(),
-		})
-	}
 
 	// HA 重定向：握手完成后任意时刻可发；发出后关闭连接。
 	if h.config.RedirectChecker != nil {
@@ -771,8 +773,11 @@ func (h *CoreHandler) handleClose(ctx context.Context, payload []byte) {
 //
 // 静默判定 = 没有「已取走、未处置完」的帧，且传输层的 data 逻辑通道见底
 // （[DataQuiescer]；transport 未实现时视为见底）。有界：预算取 CLOSE 声明的排空
-// 预算（缺省 [defaultDataDrainTimeout]），另设 [dataQuietWindow] 静默窗口兜底——
-// 任一到点即放行，排空不会被卡死的 sink 或不发 FIN 的对端拖住。
+// 预算（缺省 [defaultDataDrainTimeout]），任一到点即放行。语义分级：实现了
+// DataQuiescer 的传输（QUIC=FIN 判定 / TCP=到达序精确判定）等到完整预算——静默
+// 是正确性机制，QUIC 跨流无序下数据帧可能晚于 CLOSE 任意时长才达（200ms 级静默
+// 窗口会提前放弃并丢尾，实测复现）；未实现的传输以 [dataQuietWindow] 静默窗口
+// 兜底（旧客户端 / 非本库客户端）。
 func (h *CoreHandler) waitDataQuiescent(ctx context.Context) {
 	if h.dataQuiescent() {
 		return
@@ -802,6 +807,11 @@ func (h *CoreHandler) waitDataQuiescent(ctx context.Context) {
 			}
 			quiet.Reset(dataQuietWindow)
 		case <-quiet.C:
+			if h.hasDataQuiescer() {
+				// 静默是正确性机制：窗口到点不放弃，继续等静默或预算。
+				quiet.Reset(dataQuietWindow)
+				continue
+			}
 			slog.Debug("data plane quiet window elapsed; proceeding to drain",
 				"inflight", h.dataInflight.Load())
 			return
@@ -822,6 +832,13 @@ func (h *CoreHandler) dataQuiescent() bool {
 	}
 	q, ok := h.tr.(DataQuiescer)
 	return !ok || q.DataQuiescent()
+}
+
+// hasDataQuiescer 报告 transport 是否实现 DataQuiescer（waitDataQuiescent 的
+// 语义分级依据：有 quiescer = 静默是正确性机制，等完整预算）。
+func (h *CoreHandler) hasDataQuiescer() bool {
+	_, ok := h.tr.(DataQuiescer)
+	return ok
 }
 
 // noteDataProgress 在一帧完成准入处置后递减在途计数并发出进度信号。
@@ -862,6 +879,12 @@ func (h *CoreHandler) dataLoop(ctx context.Context) {
 		switch f.Header.Type {
 		case core.TypeBatch:
 			h.dataInflight.Add(1)
+			// 可靠通道背压（审查 P1-2）：并发满时阻塞等槽位而非拒绝——拒绝会把
+			// 攒批突发（窗口 > 并发）变成大规模 released 重投（实测约一半批次
+			// 首投被拒），错误码还误用 server_draining。阻塞把背压传回发送端：
+			// credit 流控（模型 B）本来就该由额度约束发送速率，并发槽只约束
+			// 处理并行度。等待受连接 ctx 约束：收尾时未准入的帧按拆除语义放弃
+			// （客户端重投兜底，拆除期以 unknown 上报）。
 			select {
 			case h.batchSem <- struct{}{}:
 				h.dataWG.Add(1)
@@ -874,12 +897,9 @@ func (h *CoreHandler) dataLoop(ctx context.Context) {
 					}()
 					h.processBatch(sendCtx, pf.Payload)
 				}(f)
-			default:
-				// 并发满：grant 化直拒——占位+扣额度+Settle(released) 原子完成，
-				// credit 守恒与终态环记录不可漏（历史缺陷：直发 RESULT 不经 terminal，
-				// 客户端额度单向泄漏）。
-				h.rejectAtCapacity(sendCtx, f.Payload)
+			case <-ctx.Done():
 				h.noteDataProgress()
+				return
 			}
 		case core.TypeDgram:
 			select {

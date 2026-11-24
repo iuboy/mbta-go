@@ -33,11 +33,21 @@ func startCmdEnv(t *testing.T, reg *protocol.CommandRegistry, clientCaps []strin
 	return startEnv(t, cfg)
 }
 
+// confirmCmdSession 完成会话确认：发一批数据证明密钥持有（审查 P1-3 后命令
+// 寻址以密钥确认为前提，不再于 HELLO_ACK 时生效）。
+func confirmCmdSession(t *testing.T, env *testEnv) {
+	t.Helper()
+	env.sendBatch(t, 1, "key-confirmation", "")
+	AwaitResult(t, env.tr.Sent, 1, 5*time.Second)
+}
+
 // TestCommand_WireRoundTrip 验证协商选中后的完整往返：SendCommand 下发
 // COMMAND（command_id 原样），测试注入 COMMAND_ACK 后调用方同步拿到应答。
+// 前置：先发一批完成密钥确认（审查 P1-3 后命令寻址以密钥确认为前提）。
 func TestCommand_WireRoundTrip(t *testing.T) {
 	reg := protocol.NewCommandRegistry()
 	env := startCmdEnv(t, reg, cmdCaps)
+	confirmCmdSession(t, env)
 
 	type res struct {
 		ack *corepb.ControlCommandAck
@@ -110,6 +120,7 @@ func TestCommand_NotNegotiatedNotRegistered(t *testing.T) {
 func TestCommand_AgentRejectedAckError(t *testing.T) {
 	reg := protocol.NewCommandRegistry()
 	env := startCmdEnv(t, reg, cmdCaps)
+	confirmCmdSession(t, env)
 
 	type res struct {
 		ack *corepb.ControlCommandAck

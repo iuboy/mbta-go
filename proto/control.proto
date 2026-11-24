@@ -51,6 +51,23 @@ enum Compression {
   COMPRESSION_ZSTD_DICT = 5;
 }
 
+// SignalKind 是直通 Batch.payload 承载的 OTLP 信号种类（append-only 注册表：
+// 新增只追加）。零值 = 旧模型（非直通），接收端对「直通却零值」fail-closed。
+enum SignalKind {
+  SIGNAL_KIND_UNSPECIFIED = 0;
+  SIGNAL_KIND_LOGS = 1;     // payload = opentelemetry.proto.logs.v1.LogsData
+  SIGNAL_KIND_METRICS = 2;  // payload = opentelemetry.proto.metrics.v1.MetricsData
+  SIGNAL_KIND_TRACES = 3;   // payload = opentelemetry.proto.trace.v1.TracesData
+  SIGNAL_KIND_PROFILES = 4; // payload = opentelemetry.proto.profiles.v1development.ProfilesData（Development）
+}
+
+// PayloadEncoding 是直通 Batch.payload 的编码（已规格化，首版单值；接收端对
+// 未注册值 fail-closed）。零值 = 旧模型（SignalBatch，批次 1 共存期）。
+enum PayloadEncoding {
+  PAYLOAD_ENCODING_UNSPECIFIED = 0;
+  PAYLOAD_ENCODING_OTLP_PROTOBUF = 1;
+}
+
 // --- 握手（1 RTT）---
 
 message Hello {
@@ -104,12 +121,25 @@ message Envelope {
   bytes mac = 5;
 }
 
+// Batch 是 BATCH/DGRAM 帧的数据载荷。
+//
+// 双模型共存（批次 1，2026-11-24）：encoding 零值 = 旧模型（payload 为
+// SignalBatch 编码，schema 权威 proto/signal.proto，codec 见 core/codec.go）；
+// PAYLOAD_ENCODING_OTLP_PROTOBUF = OTLP 直通（payload 为 kind 决定的 OTLP Data
+// 消息，权威 opentelemetry-proto，规范见 docs/plan-otlp-passthrough.md）。
+// 批次 2 将删除旧模型并把 3/4 转 reserved——字段号不复用（spec §12.2），
+// reserved 现在写入即断死复用。
 message Batch {
+  reserved 10, 11;  // 批次 2 用途预登记：kind 相关扩展；禁止临时挪用
   uint64 seq = 1;  // 必须与 Envelope.seq 一致（AD 绑定 Envelope.seq；不一致 = batch_invalid）
   string correlation = 2;  // 可选对账句柄，RESULT 原样回显
-  TraceContext trace = 3;  // 可选（trace_context 能力）
-  uint32 events_count = 4;  // 事件数（Raw 快速路径不解码即知）
-  bytes payload = 5;  // SignalBatch 编码（proto 或 cbor）
+  TraceContext trace = 3;  // 旧模型：可选 W3C trace（trace_context 能力）；批次 2 转 reserved
+  uint32 events_count = 4;  // 旧模型：事件数（Raw 快速路径不解码即知）；批次 2 转 reserved
+  bytes payload = 5;  // encoding 决定：SignalBatch 编码（旧）或 OTLP Data 消息（直通）
+  SignalKind kind = 6;  // 直通必填：payload 承载的 OTLP 信号种类；旧模型 MUST 置零
+  PayloadEncoding encoding = 7;  // 零值 = 旧模型（兼容共存期）；OTLP_PROTOBUF = 直通
+  uint32 signal_count = 8;  // 直通：payload 内记录/数据点/Span/Profile 条数；服务端与实际条数比对
+  uint32 profiles_dev_version = 9;  // 直通且 kind=PROFILES 时必填（OTLP Profiles development version）；其余 MUST 置零
 }
 
 // --- 反馈（唯一反馈帧）---

@@ -297,15 +297,32 @@ type BatchEvent struct {
 
 forwarder 的 `otlp_proto.go` 目前把属性值渲染成字符串入库，这是它自己的设计，直通不强制改变。
 
-## 8. 风险与决策点
+## 8. 风险与决策点（2026-11-24 三项已裁决，批次 1 已实施）
 
-1. **`EventID` 没有去处。** forwarder 在发送端与 sink 端都用它，OTLP 的 `LogRecord` 没有事件 id。需要决定：放进保留键的属性，还是改用 correlation。
-2. **日志与指标上的 tracestate 带不走。** OTLP 只有 Span 有 `trace_state` 字段，现在 `SignalRecord` 是逐信号带的。需要决定：降为属性，还是接受丢失。
-3. **日志注入的防线外移。** 去掉字符串校验后，payload 里的字符串不再由 MBTA 过滤，责任落到打印这些字符串的下游。
-4. **三个下游同时破坏。** 它们都 pin 在 mbta-go v0.1.0-0，需要协调发布。
-5. **Profiles 仍在 Development。** schema 还会变。首版只透传，等 Stable 再决定是否暴露类型化语义。
-6. **是否在 mbta-go 里放构造 helper**（例如把若干日志记录包成 `LogsData`）。放了能让日志类下游少写样板，代价是库多一层 API。
-7. **接入网关的语义落差。** OTLP 没有流控与逐批确认。把 OTLP 流量桥接进 MBTA 的组件要自己处理 credit 等待与 released 重投，而 `SendBatch` 目前在额度耗尽时直接报错（审查 P1-2）。建议把 P1-2 的修复排在本方案之前。
+**裁决记录（按建议实施）**：
+
+1. **EventID 去处 → 约定属性 `event_id`（保留键）**。依据：forwarder 的
+   PG/Greptime/Doris 存储层以 EventID 为行级幂等键（UNIQUE (event_id,
+   created_at)），丢弃即破坏重放幂等。规则：校验不要求该属性存在；下游幂等键 =
+   attributes["event_id"]，缺失由最终 sink 自生成；约定待批次 2 修订附录 B 时
+   落文。下游迁移：forwarder 三处读写改属性读写，存储 schema 不动。
+2. **日志/指标 tracestate → 约定属性 `w3c.tracestate`**（span 原生字段不动）。
+   依据：三个下游今日均未设置 TraceState，迁移成本为零；OTLP 只有 Span 有该
+   字段。将来 OTLP 推广到日志信号时升 proto 依赖即自动获得。
+3. **采用直通，分两批**：批次 1（已实施，纯加法共存，reserved 10/11 预登记）→
+   批次 2（删除旧模型，reserved 3/4）。三下游无需同步发版。
+
+**遗留开放点（批次 2 前须收敛）**：
+
+1. **日志注入的防线外移。** payload 里的字符串不再由 MBTA 过滤，责任落到打印
+   这些字符串的下游。
+2. **Profiles 仍在 Development。** 批次 1 只透传（条数 + dev version 校验），
+   等 Stable 再决定是否暴露类型化语义。
+3. **是否放构造 helper**（把若干日志记录包成 LogsData）。批次 1 未放——下游
+   各自构造即可，需要时再加。
+4. **接入网关的语义落差。** OTLP 没有流控与逐批确认；桥接组件要自己处理 credit
+   等待与 released 重投。服务端容量拒绝已改背压（P1-2 修复）；客户端
+   SendBatch/SendOTLP 额度耗尽仍直接报错，考虑后续提供阻塞等待选项。
 
 ## 9. 验收标准
 

@@ -21,7 +21,56 @@ v0.1.0–v0.7.0 标签已从仓库（本地与 GitHub）移除，其变更条目
 
 ## [Unreleased]
 
-### 依赖
+### 新特性（2026-11-24：OTLP 直通批次 1——与旧模型共存）
+
+- **Batch OTLP 直通（wire 零破坏，纯加法）**：`proto/control.proto` 新增
+  `SignalKind`/`PayloadEncoding` 枚举与 Batch 字段 6–9（kind/encoding/
+  signal_count/profiles_dev_version），字段 10/11 预登记 reserved；对 dev 分支
+  `buf breaking` 零报告。encoding 零值 = 旧 SignalBatch 模型（完全兼容），
+  `PAYLOAD_ENCODING_OTLP_PROTOBUF` = payload 直通承载 OTLP Data 消息
+  （LogsData/MetricsData/TracesData/ProfilesData；依赖
+  `go.opentelemetry.io/proto/slim/otlp v1.11.1` + profiles `v0.4.1`——仅
+  protobuf-go，不引入 grpc）。批次 2（下一 patch）删除旧模型并转 reserved。
+- `core/otlp.go`：直通解码与结构限流单点 `DecodePayload`（encoding/kind/dev_version
+  fail-closed、RecursionLimit 收紧至 64、实际条数 ≤10000 且与自报 signal_count
+  交叉核对、属性 key 校验保留/值形态不限——对齐 OTLP v1.9.0 取消属性值限制；
+  未知字段保留）。`KindOf`/`CountOtlpRecords`/`CurrentProfilesDevVersion(=1)`
+  供发送面使用。
+- 客户端 `SendOTLP(ctx, msg, opts...)`（facade + v1 + ntls 三面对称）：kind 由
+  消息类型推导、signal_count 按实际记录数填充、PROFILES 自动携带 development
+  version 并要求 `profiles` 能力已协商（新能力，默认不在默认策略中）、payload
+  超出协商 max_batch_bytes 本地预检报错（不烧 seq/额度）。
+- 服务端 `BatchEvent` 类型化：直通批次按 `Meta.Kind` 供给 `Logs/Metrics/Traces/
+  Profiles` 之一（Raw = OTLP payload 原始字节，未知字段保留可逐字节转发）；
+  `Meta` 新增 Kind/Encoding/SignalCount/ProfilesDevVersion。
+- 新发送选项 `core.WithCorrelation(id)`：Batch.correlation 至此有发送面入口
+  （此前 spec §11.6 的 correlation 幂等收敛无参考实现可用，审查 P1-4）。
+
+### 破坏性变更（2026-11-24 第二批）
+
+- **`core.CorrelationDeduper` 去重键改为 (agentID, correlation) 复合**：
+  `Dedup(agent, correlation)`/`Seen(agent, correlation)` 签名变更——不同 agent
+  的相同句柄此前会互相吞掉（审查 P1-4）。调用方把现有 key 拆为 (agent, corr)
+  两个实参即可。
+- **服务端可靠通道并发满改为背压**：BATCH 处理并发（TCP 8 / QUIC 64）满时阻塞
+  等槽位（受连接 ctx 约束），废止「released(server_draining) 直拒」——直拒把
+  攒批突发变成大规模重投（实测窗口 64 > 并发 8 时约半数首投被拒）。发送速率
+  本就该由 credit 约束，并发槽只约束处理并行度；tcp-binding §7 同步修订。
+- **会话确认点移位（审查 P1-3 半解）**：`SessionConnected` 事件与命令通道注册
+  从 HELLO_ACK 发出移至服务端首个成功解密的 data 帧——重放 HELLO 的会话（无
+  密钥）此前可接管在线表与命令路由（实测 COMMAND 投递到重放会话）。纯命令型
+  agent 在首条数据前不可命令寻址（参考实现的 agent 均持续发送遥测）。spec
+  新增 §3.4a。
+- **E2E 基准 credit 纪律**（审查 P2-12）：raw harness 按「在途 ≤512」节流、
+  facade 基准对 window_exceeded 指数退避——间歇性 `credit exhausted` 崩溃与
+  sink 哨兵跌破修复。
+
+### 依赖（2026-11-24 第二批）
+
+- 新增 `go.opentelemetry.io/proto/slim/otlp v1.11.1`、
+  `go.opentelemetry.io/proto/slim/otlp/profiles/v1development v0.4.1`。
+
+
 
 - quic-go v0.64.0 → **v0.65.0**（上游最新正式版）。API 无断裂（上游唯一的 breaking
   变更在 http3，本库不使用）；upgrade 前后握手/大批次/RESULT 时延三项基准经 6 样本
