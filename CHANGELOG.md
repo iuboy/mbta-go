@@ -21,6 +21,23 @@ v0.1.0–v0.7.0 标签已从仓库（本地与 GitHub）移除，其变更条目
 
 ## [Unreleased]
 
+### 依赖（2027-01-01 例行巡检）
+
+- Go 指令基线 1.26.11 → **1.27.5**：2026-12-08 stdlib 安全批 6 条（GO-2026-7037
+  media type 解析过量分配、7038 encoding/json 错误驻留、7039 mime/multipart 头
+  驻留、7049 HTTPS 代理 HTTP/2 连接错挂 authority、7051 net/http IDNA CPU 耗尽、
+  7052 ReverseProxy trailer CPU 耗尽；7037–7049 不回移 1.26 线）；pollux-go 与
+  其 quic-go fork 子树声明 go 1.27.5，为依赖图硬下限。CI govulncheck（v1.11.0）
+  复扫零命中。
+- 钉值同步（tidy 使 go.mod 反映 MVS 实际值，此前由 pollux-go 目录 replace 带入
+  但未落钉）：`emmansun/gmsm v0.45.7`、`golang.org/x/crypto v0.62.0`、
+  `golang.org/x/net v0.65.0`（≥ GO-2026-7051/7052 的 x/net 修复线 v0.64.0）、
+  `x/sys v0.51.0`。主动升级：`klauspost/compress v1.21.0`、`pierrec/lz4/v4 v4.2.0`、
+  OTLP slim proto `v1.12.0` / profiles `v0.5.0`。
+- CI 工具链：`checkout@v6`、`setup-go@v6`、`golangci-lint-action@v9`（lint pin
+  v2.15.0 → v2.16.0）、`action-gh-release@v3`——均为 node20 → node24 运行时批次；
+  `buf-setup-action` 新增 buf 版本 pin v1.76.0（原装 latest，不可复现）。
+
 ### 新特性（2026-11-24 第六批：控制平面认证——审查 P1-5 完整解）
 
 - **控制帧 MAC 尾接**（维护者四项裁决：方案 A / 拆连 / 命令默认关 / 一次全

@@ -29,7 +29,7 @@ git clone git@github.com:iuboy/pollux-go.git ../pollux-go
 不提交）：
 
 ```
-go 1.26.11
+go 1.27.5
 
 use .
 
@@ -49,7 +49,7 @@ make test           # 单元 + conformance（-race -cover，无需证书/端口�
 go test ./internal/conformance/  # 仅 conformance（FakeTransport 协议验证）
 make test-int       # 集成 / e2e（需要证书 + 端口）
 make test-all       # 全量测试（含集成）
-make lint           # golangci-lint（CI 经 golangci-lint-action@v7 执行）
+make lint           # golangci-lint（CI 经 golangci-lint-action@v9 执行）
 make vet            # go vet
 make gen-certs      # 生成 v1/ntls 两套测试证书（见下节）
 make proto          # 从 .proto 重新生成 corepb/

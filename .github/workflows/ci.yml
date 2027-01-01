@@ -19,18 +19,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
         # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
           token: ${{ secrets.POLLUX_GO_PAT }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Verify module
@@ -43,18 +43,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
         # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
           token: ${{ secrets.POLLUX_GO_PAT }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
@@ -80,25 +80,25 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
         # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
           token: ${{ secrets.POLLUX_GO_PAT }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
-      - uses: golangci/golangci-lint-action@v7
+      - uses: golangci/golangci-lint-action@v9
         with:
           # 与本地开发环境对齐（v2.12.2 漏报 copyloopvar 等 2.15 已修规则；
-          # 升级 action 版本线时同步 CONTRIBUTING 的本地安装指引）。
-          version: v2.15.0
+          # 升级 action/golangci-lint 版本线时同步 CONTRIBUTING 的本地安装指引）。
+          version: v2.16.0
           args: --timeout=5m
 
   test:
@@ -106,18 +106,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
         # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
           token: ${{ secrets.POLLUX_GO_PAT }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Run go vet
@@ -139,10 +139,14 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - uses: bufbuild/buf-setup-action@v1
         with:
           github_token: ${{ secrets.GITHUB_TOKEN }}
+          # 版本 pin（@latest 不可复现：buf breaking/generate 行为随上游发版漂移，
+          # 同一 commit 两次 CI 结果不一致）。与本地开发环境对齐，升级时本地跑
+          # make proto-lint + make proto 验证零漂移后更新。
+          version: v1.76.0
       - name: buf lint
         run: buf lint
       - name: buf breaking (vs main)
@@ -155,7 +159,7 @@ jobs:
           REPO: ${{ github.repository }}
         run: buf breaking --against "https://github.com/$REPO.git#branch=main"
       # P10：生成代码漂移校验——确保 corepb/*.pb.go 与 .proto 一致，防止手动改生成代码或忘记 regen。
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
           cache: false
@@ -176,18 +180,18 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
         # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
           token: ${{ secrets.POLLUX_GO_PAT }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Generate TLS certificates
@@ -212,30 +216,30 @@ jobs:
     name: Vulnerability scan
     runs-on: ubuntu-latest
     timeout-minutes: 15
-    # 硬门禁：stdlib 漏洞由 go.mod 的 go 指令钉住（当前 go1.26.9 已含全部
-    # 已披露修复），发现命中漏洞时升级该指令即可清零——扫描失败必须显式
-    # 处理而非静默放行。旧 continue-on-error（"TLS 库必然命中"）的理由
+    # 硬门禁：stdlib 漏洞由 go.mod 的 go 指令钉住（当前 go1.27.5，对应安全批
+    # 见 go.mod 头部注释），发现命中漏洞时升级该指令即可清零——扫描失败必须
+    # 显式处理而非静默放行。旧 continue-on-error（"TLS 库必然命中"）的理由
     # 不成立，已移除。
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
         # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
           token: ${{ secrets.POLLUX_GO_PAT }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: govulncheck
         # 扫描器版本 pin（@latest 不可复现：上游发版可能引入行为/告警漂移，
         # 同一 commit 两次 CI 结果不一致）。升级时验证 ./... 零命中后更新。
         run: |
-          go install golang.org/x/vuln/cmd/govulncheck@v1.9.0
+          go install golang.org/x/vuln/cmd/govulncheck@v1.11.0
           govulncheck ./...
 
   bench:
@@ -244,18 +248,18 @@ jobs:
     timeout-minutes: 20
     continue-on-error: true
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
         # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v4
+        uses: actions/checkout@v6
         with:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
           token: ${{ secrets.POLLUX_GO_PAT }}
-      - uses: actions/setup-go@v5
+      - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
       - name: Run benchmarks
@@ -282,9 +286,9 @@ jobs:
     permissions:
       contents: write
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v6
       - name: Create GitHub Release
-        uses: softprops/action-gh-release@v2
+        uses: softprops/action-gh-release@v3
         with:
           generate_release_notes: true
           # 版本格式 v0.1.x-<rev> 恒含连字符——contains 判定会把每个正式版误标
