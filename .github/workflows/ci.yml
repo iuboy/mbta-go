@@ -21,14 +21,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
-        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
-        # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v6
-        with:
-          repository: iuboy/pollux-go
-          ref: main
-          path: ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
+        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
+        # replace 指令逐字对应。
+        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -44,14 +40,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
-        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
-        # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v6
-        with:
-          repository: iuboy/pollux-go
-          ref: main
-          path: ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
+        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
+        # replace 指令逐字对应。
+        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -80,14 +72,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
-        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
-        # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v6
-        with:
-          repository: iuboy/pollux-go
-          ref: main
-          path: ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
+        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
+        # replace 指令逐字对应。
+        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -105,14 +93,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
-        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
-        # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v6
-        with:
-          repository: iuboy/pollux-go
-          ref: main
-          path: ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
+        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
+        # replace 指令逐字对应。
+        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -178,14 +162,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
-        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
-        # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v6
-        with:
-          repository: iuboy/pollux-go
-          ref: main
-          path: ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
+        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
+        # replace 指令逐字对应。
+        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -218,14 +198,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
-        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
-        # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v6
-        with:
-          repository: iuboy/pollux-go
-          ref: main
-          path: ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
+        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
+        # replace 指令逐字对应。
+        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -244,14 +220,10 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
-        # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
-        # 内的上级目录，actions/checkout 支持）。
-        uses: actions/checkout@v6
-        with:
-          repository: iuboy/pollux-go
-          ref: main
-          path: ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
+        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
+        # replace 指令逐字对应。
+        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
