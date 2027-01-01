@@ -21,10 +21,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
-        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
-        # replace 指令逐字对应。
-        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒，
+        # 改用浅 clone 到同一位置。**必须跟 dev 分支**：go.mod/go.sum 的 tidy
+        # 状态对齐本地同级 clone 的 dev 状态——pollux-go main 是发布快照线，
+        # 其依赖声明落后于 dev 时 CI 的模块图会与提交的 go.sum 分歧（tidy/
+        # build 全线失败）。路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应。
+        run: git clone --depth 1 -b dev https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -40,10 +42,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
-        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
-        # replace 指令逐字对应。
-        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒，
+        # 改用浅 clone 到同一位置。**必须跟 dev 分支**：go.mod/go.sum 的 tidy
+        # 状态对齐本地同级 clone 的 dev 状态——pollux-go main 是发布快照线，
+        # 其依赖声明落后于 dev 时 CI 的模块图会与提交的 go.sum 分歧（tidy/
+        # build 全线失败）。路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应。
+        run: git clone --depth 1 -b dev https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -72,10 +76,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
-        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
-        # replace 指令逐字对应。
-        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒，
+        # 改用浅 clone 到同一位置。**必须跟 dev 分支**：go.mod/go.sum 的 tidy
+        # 状态对齐本地同级 clone 的 dev 状态——pollux-go main 是发布快照线，
+        # 其依赖声明落后于 dev 时 CI 的模块图会与提交的 go.sum 分歧（tidy/
+        # build 全线失败）。路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应。
+        run: git clone --depth 1 -b dev https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -93,10 +99,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
-        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
-        # replace 指令逐字对应。
-        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒，
+        # 改用浅 clone 到同一位置。**必须跟 dev 分支**：go.mod/go.sum 的 tidy
+        # 状态对齐本地同级 clone 的 dev 状态——pollux-go main 是发布快照线，
+        # 其依赖声明落后于 dev 时 CI 的模块图会与提交的 go.sum 分歧（tidy/
+        # build 全线失败）。路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应。
+        run: git clone --depth 1 -b dev https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -162,10 +170,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
-        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
-        # replace 指令逐字对应。
-        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒，
+        # 改用浅 clone 到同一位置。**必须跟 dev 分支**：go.mod/go.sum 的 tidy
+        # 状态对齐本地同级 clone 的 dev 状态——pollux-go main 是发布快照线，
+        # 其依赖声明落后于 dev 时 CI 的模块图会与提交的 go.sum 分歧（tidy/
+        # build 全线失败）。路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应。
+        run: git clone --depth 1 -b dev https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -198,10 +208,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
-        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
-        # replace 指令逐字对应。
-        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒，
+        # 改用浅 clone 到同一位置。**必须跟 dev 分支**：go.mod/go.sum 的 tidy
+        # 状态对齐本地同级 clone 的 dev 状态——pollux-go main 是发布快照线，
+        # 其依赖声明落后于 dev 时 CI 的模块图会与提交的 go.sum 分歧（tidy/
+        # build 全线失败）。路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应。
+        run: git clone --depth 1 -b dev https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -220,10 +232,12 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒；
-        # 公开仓库改用浅 clone 到同一位置。路径 ../pollux-go 与 go.mod 的
-        # replace 指令逐字对应。
-        run: git clone --depth 1 https://github.com/iuboy/pollux-go ../pollux-go
+        # actions/checkout v6 起强制 workspace 内路径围栏，../pollux-go 被拒，
+        # 改用浅 clone 到同一位置。**必须跟 dev 分支**：go.mod/go.sum 的 tidy
+        # 状态对齐本地同级 clone 的 dev 状态——pollux-go main 是发布快照线，
+        # 其依赖声明落后于 dev 时 CI 的模块图会与提交的 go.sum 分歧（tidy/
+        # build 全线失败）。路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应。
+        run: git clone --depth 1 -b dev https://github.com/iuboy/pollux-go ../pollux-go
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
