@@ -21,7 +21,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
         uses: actions/checkout@v6
@@ -29,7 +29,6 @@ jobs:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
-          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -45,7 +44,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
         uses: actions/checkout@v6
@@ -53,7 +52,6 @@ jobs:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
-          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -82,7 +80,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
         uses: actions/checkout@v6
@@ -90,7 +88,6 @@ jobs:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
-          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -108,7 +105,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
         uses: actions/checkout@v6
@@ -116,7 +113,6 @@ jobs:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
-          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -182,7 +178,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
         uses: actions/checkout@v6
@@ -190,7 +186,6 @@ jobs:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
-          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -223,7 +218,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
         uses: actions/checkout@v6
@@ -231,7 +226,6 @@ jobs:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
-          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -250,7 +244,7 @@ jobs:
     steps:
       - uses: actions/checkout@v6
       - name: Checkout pollux-go（同级目录——go.mod 目录 replace 前提，见 CONTRIBUTING）
-        # 私有库：需配置 secrets.POLLUX_GO_PAT（对 pollux-go 的只读 PAT）。
+        # GitHub 公开仓库：默认 GITHUB_TOKEN 即可检出，无需额外 secret。
         # 路径 ../pollux-go 与 go.mod 的 replace 指令逐字对应（runner 工作目录
         # 内的上级目录，actions/checkout 支持）。
         uses: actions/checkout@v6
@@ -258,7 +252,6 @@ jobs:
           repository: iuboy/pollux-go
           ref: main
           path: ../pollux-go
-          token: ${{ secrets.POLLUX_GO_PAT }}
       - uses: actions/setup-go@v6
         with:
           go-version-file: go.mod
@@ -277,6 +270,10 @@ jobs:
 
   release:
     name: Release
+    # 发版流程（CONTRIBUTING「版本与破坏性策略」）：dev push 全量 CI 绿 →
+    # CHANGELOG 定版 → dev 定版 commit 打 v0.1.x-<rev> 标签推送 → 标签触发
+    # 本 job（needs 重跑全部检查后出 Release）→ main 仅 --ff-only 快进到该
+    # commit（发布快照线，无独立开发；dev 完整保留）。
     if: startsWith(github.ref, 'refs/tags/v')
     # integration 必须入列：v1/ntls 的单元覆盖极低（v1 ~2%），集成测试是
     # binding 面的主要回归保护——此前漏列导致集成失败仍可发版。
@@ -287,6 +284,15 @@ jobs:
       contents: write
     steps:
       - uses: actions/checkout@v6
+      - name: Verify CHANGELOG 定版
+        # 发版门禁：标签必须与 CHANGELOG 定版节一致。定版 = 把「Unreleased」
+        # 节标题改为 `## [v0.1.x-<rev>] - 日期` 后在同一 commit 打标签；
+        # 忘定版就打标签在此失败（格式约定见 CONTRIBUTING「版本与破坏性策略」）。
+        run: |
+          if ! grep -qE "^## \[${GITHUB_REF_NAME}\] - [0-9]{4}-[0-9]{2}-[0-9]{2}" CHANGELOG.md; then
+            echo "::error::CHANGELOG 缺少 ${GITHUB_REF_NAME} 定版节（应含一行 '## [${GITHUB_REF_NAME}] - 日期'）。请先定版再打标签。"
+            exit 1
+          fi
       - name: Create GitHub Release
         uses: softprops/action-gh-release@v3
         with:

@@ -13,7 +13,7 @@ git clone git@github.com:iuboy/pollux-go.git ../pollux-go
 ```
 
 > CI 同此前提：全部 Go job 以 `actions/checkout` 将 pollux-go 放置到
-> `../pollux-go`（私有库，须配置 secrets.POLLUX_GO_PAT 只读 PAT）。
+> `../pollux-go`（GitHub 公开仓库，CI 默认 GITHUB_TOKEN 即可检出）。
 
 `go.mod` 有两条国密相关的解析规则：
 
@@ -121,8 +121,17 @@ v0.1.0–v0.7.0 标签已移除，CHANGELOG 保留历史条目）：
 - **默认进行破坏性变更，无兼容要求**：除非维护者明确要求保持兼容，API/
   proto/wire 破坏性调整不做兼容别名、不做迁移期、不升 minor——调用方随
   版本更新同步修正。
-- 发版流程：CHANGELOG 定版（patch 递增、rev 复位 0；同 patch 热修递增
-  rev）→ 打 `v0.1.x-<rev>` 标签推送 → CI release job 出 Release。
+- 分支与发版流程（2027-01-01 起）：日常开发只在 `dev` 分支提交并推送——dev
+  是唯一开发线，push 触发全量 CI/CD（build/fmt/lint/test/proto/vuln/
+  integration）作为检查线。通过后：CHANGELOG 定版（patch 递增、rev 复位 0；
+  同 patch 热修递增 rev）→ 在 dev 定版 commit 上打 `v0.1.x-<rev>` 标签并
+  推送 → 标签触发的 CI 全绿后 release job 出 Release → `git merge
+  --ff-only dev` 合并到 `main`。`main` 只快进到已通过 CI 的 commit（发布
+  快照线，无独立开发）；`dev` 是完整开发分支，永不删除、永不重置。
+- 定版格式：CHANGELOG 的「Unreleased」节定版时标题改为 `## [v0.1.x-<rev>] -
+  日期`——CI release job 校验标签与定版节一致，未定版直接打标签会失败。
+  热修走同一流程（dev 上修复、rev 递增）；仅当需从已发布点紧急修复且 dev
+  已大幅前进时，才从 tag 拉 fix 分支修复后并回 dev。
 - 目标版本号已被占用即视为重复：rev 向后延续至下一个未占用值
   （`v0.1.2-x` → `v0.1.2-x+1` …），已发布版本号永不重用或覆盖。
 
