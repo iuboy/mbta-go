@@ -18,7 +18,7 @@ require (
 	github.com/pierrec/lz4/v4 v4.2.0
 	github.com/prometheus/client_golang v1.25.0
 	github.com/prometheus/client_model v0.6.3
-	github.com/quic-go/quic-go v0.65.0
+	github.com/quic-go/quic-go v0.67.0
 	go.opentelemetry.io/proto/slim/otlp v1.12.0
 	go.opentelemetry.io/proto/slim/otlp/profiles/v1development v0.5.0
 	golang.org/x/crypto v0.62.0
