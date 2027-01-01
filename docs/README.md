@@ -20,6 +20,7 @@
 | [performance-optimization.md](./performance-optimization.md) | Go 参考实现的性能与架构笔记。对象池/内存布局等属 Go 优化，不构成协议一致性要求。 |
 | [prompt-engineering.md](./prompt-engineering.md) | 提示词工程约定：AGENTS.md/CLAUDE.md 等 AI 协作面的编写规则、修改 checklist 与检索结论（2026-10）。 |
 | [code-review-2026-11-23.md](./code-review-2026-11-23.md) | **全面协议审查报告（2026-11-23）**：架构 / 设计 / 代码。P0 ×1（优雅关闭路径丢数据）、P1 ×5、P2 ×13，spec 漂移清单，数据模型与 OTLP v1.11.1 的差距，探针复现方法。 |
+| [code-review-2026-12-10.md](./code-review-2026-12-10.md) | **全面协议审查报告（2026-12-10）**：代码 / 配置 / 发布链路 / 依赖。P0 ×2——mbta/2 连接在 QUIC 密钥更新处永久卡死（根因在 pollux-go 的头部保护密钥轮换）、mbta/2 做证书校验的客户端连不上（fork 的国密握手不重组分片的握手消息）；两个缺陷的补丁与两仓库的回归测试都已落到工作区，未提交、未发版；P1 ×3（QUIC 仅帧头即分配且密钥确认前可达、OTLP 批次解码放大、依赖三态分叉且 15 个提交未过 CI）、P2 ×8，TLCP 分支与 TCP 关闭实测，既往条目状态对照，探针复现方法。 |
 | [plan-quic-upgrade.md](./plan-quic-upgrade.md) | 实施方案：quic-go 升级到上游最新 v0.65.0。升级与测试结果已在仓库外副本验证；含 go.work 形态与 `mbta/2` 的 fork 决策记录。 |
 | [plan-otlp-passthrough.md](./plan-otlp-passthrough.md) | 实施方案：数据模型对齐 OTLP 并跟进 OTEP（OTLP 直通）。含已用 buf 验证的 wire 草图、校验策略、OTEP 跟踪矩阵与分阶段清单。 |
 | [otlp-tracking.md](./otlp-tracking.md) | OTLP 上游跟踪矩阵：当前基线、OTEP→wire 影响登记、`make otlp-check` 巡检、升级规则与金标夹具索引。 |
